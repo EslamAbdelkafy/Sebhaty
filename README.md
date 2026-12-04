@@ -40,3 +40,21 @@
 - نغمة أذكار المساء: `app/src/main/res/raw/adhkar_evening_tone.mp3`
 
 وللتذكير العام أو المواظبة عند اختيار «نغمتي»، يمكن اختياريًا إضافة `app/src/main/res/raw/adhkar_tone.mp3` (ويستخدم نغمة النظام كبديل تلقائي عند عدم وجوده).
+
+---
+
+## التحديث المباشر بدون حذف النسخة القديمة (توقيع ثابت)
+
+لتتمكن من تثبيت أي تحديث مستقبلي فوق النسخة الحالية بدون ظهور خطأ `App not installed as package conflicts with an existing package`:
+1. أنشئ ملف Keystore مرة واحدة على جهازك:
+   ```bash
+   keytool -genkey -v -keystore sebhaty.jks -keyalg RSA -keysize 2048 -validity 10000 -alias sebhaty -storepass sebhaty123 -keypass sebhaty123 -dname "CN=Sebhaty,O=Sebhaty,C=EG"
+   ```
+2. حوّل الملف إلى Base64:
+   - على Linux/macOS: `base64 -w 0 sebhaty.jks` (أو `base64 -i sebhaty.jks`)
+   - على Windows PowerShell: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("sebhaty.jks"))`
+3. في مستودع GitHub: افتح **Settings ← Secrets and variables ← Actions ← New repository secret**:
+   - أضف Secret باسم `SEBHATY_KEYSTORE_BASE64` وضع بداخله نص الـ Base64.
+   - *(اختياري إذا غيّرت كلمة المرور أو الـ Alias)* أضف: `SEBHATY_STORE_PASSWORD`، `SEBHATY_KEY_ALIAS`، `SEBHATY_KEY_PASSWORD`.
+4. احتفظ بملف `sebhaty.jks` في مكان آمن على جهازك. بعد تثبيت أول نسخة موقعة به، ستعمل جميع التحديثات القادمة مباشرة فوق التطبيق بدون حذفه!
+

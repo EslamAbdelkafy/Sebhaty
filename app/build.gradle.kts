@@ -13,12 +13,27 @@ android {
         applicationId = "com.tasbeeh.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        versionCode = runNumber
+        versionName = "1.0.$runNumber"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    val customKeystorePath = System.getenv("SIGNING_KEYSTORE_PATH")
+    val hasCustomSigning = !customKeystorePath.isNullOrBlank() && file(customKeystorePath).exists()
+
+    signingConfigs {
+        if (hasCustomSigning) {
+            create("persistent") {
+                storeFile = file(customKeystorePath!!)
+                storePassword = System.getenv("SIGNING_STORE_PASSWORD").takeIf { !it.isNullOrBlank() } ?: "sebhaty123"
+                keyAlias = System.getenv("SIGNING_KEY_ALIAS").takeIf { !it.isNullOrBlank() } ?: "sebhaty"
+                keyPassword = System.getenv("SIGNING_KEY_PASSWORD").takeIf { !it.isNullOrBlank() } ?: "sebhaty123"
+            }
         }
     }
 
@@ -30,9 +45,15 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasCustomSigning) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
         }
         debug {
             isMinifyEnabled = false
+            if (hasCustomSigning) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
         }
     }
 
