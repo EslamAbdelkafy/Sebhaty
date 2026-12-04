@@ -272,6 +272,7 @@ class TasbeehRepository(
                 put("hapticOnEveryTap", settings.hapticOnEveryTap)
                 put("hapticOnTargetReached", settings.hapticOnTargetReached)
                 put("tasbeehFullscreen", settings.tasbeehFullscreen)
+                put("tasbeehStealthBlackMode", settings.tasbeehStealthBlackMode)
                 put("soundClickEnabled", settings.soundClickEnabled)
                 put("volumeKeyCountingEnabled", settings.volumeKeyCountingEnabled)
                 put("edgeGuardEnabled", settings.edgeGuardEnabled)
@@ -389,6 +390,7 @@ class TasbeehRepository(
                     hapticOnEveryTap = onEveryTap,
                     hapticOnTargetReached = onTarget,
                     tasbeehFullscreen = settingsObj.optBoolean("tasbeehFullscreen", current.tasbeehFullscreen),
+                    tasbeehStealthBlackMode = settingsObj.optBoolean("tasbeehStealthBlackMode", current.tasbeehStealthBlackMode),
                     soundClickEnabled = settingsObj.optBoolean("soundClickEnabled", current.soundClickEnabled),
                     volumeKeyCountingEnabled = settingsObj.optBoolean("volumeKeyCountingEnabled", current.volumeKeyCountingEnabled),
                     edgeGuardEnabled = settingsObj.optBoolean("edgeGuardEnabled", current.edgeGuardEnabled),

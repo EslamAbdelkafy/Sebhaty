@@ -74,7 +74,7 @@ fun SebhatyNavHost(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
 
     val isTasbeehRoute = currentDestination?.route == SebhatyRoute.Tasbeeh.route
-    val isFullscreen = isTasbeehRoute && settings.tasbeehFullscreen
+    val isFullscreen = isTasbeehRoute && (settings.tasbeehFullscreen || settings.tasbeehStealthBlackMode)
     val showBottomBar = currentDestination?.route != SebhatyRoute.Onboarding.route && !isFullscreen
 
     val view = LocalView.current

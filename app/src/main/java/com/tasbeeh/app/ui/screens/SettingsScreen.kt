@@ -141,6 +141,9 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 SwitchRow("وضع ملء الشاشة للتسبيح", settings.tasbeehFullscreen) {
                     viewModel.setTasbeehFullscreen(it)
                 }
+                SwitchRow("الشاشة السوداء الخافتة للتسبيح", settings.tasbeehStealthBlackMode) {
+                    viewModel.setTasbeehStealthBlackMode(it)
+                }
                 SwitchRow("صوت النقرة عند التسبيح", settings.soundClickEnabled) {
                     viewModel.setSoundClickEnabled(it)
                 }

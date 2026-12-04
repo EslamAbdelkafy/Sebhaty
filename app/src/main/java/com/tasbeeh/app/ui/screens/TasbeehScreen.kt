@@ -1,5 +1,12 @@
 package com.tasbeeh.app.ui.screens
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.view.WindowManager
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -15,6 +22,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
@@ -52,27 +61,46 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tasbeeh.app.ui.viewmodel.MainViewModel
+import kotlin.math.roundToInt
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -87,9 +115,33 @@ fun TasbeehScreen(
     val streakSummary by viewModel.streakSummary.collectAsStateWithLifecycle()
 
     val view = LocalView.current
-    DisposableEffect(settings.keepScreenOn) {
-        view.keepScreenOn = settings.keepScreenOn
+    val context = LocalContext.current
+    DisposableEffect(settings.keepScreenOn, settings.tasbeehStealthBlackMode) {
+        view.keepScreenOn = settings.keepScreenOn || settings.tasbeehStealthBlackMode
         onDispose { view.keepScreenOn = false }
+    }
+
+    DisposableEffect(settings.tasbeehStealthBlackMode, context) {
+        val window = context.findActivity()?.window
+        val isStealth = settings.tasbeehStealthBlackMode
+        val previousBrightness = window?.attributes?.screenBrightness
+            ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        if (isStealth && window != null) {
+            val lp = window.attributes
+            lp.screenBrightness = 0.02f
+            window.attributes = lp
+        }
+        onDispose {
+            if (isStealth && window != null) {
+                val lp = window.attributes
+                lp.screenBrightness = previousBrightness
+                window.attributes = lp
+            }
+        }
+    }
+
+    BackHandler(enabled = settings.tasbeehStealthBlackMode) {
+        viewModel.exitStealthBlackMode()
     }
 
     DisposableEffect(Unit) {
@@ -123,6 +175,127 @@ fun TasbeehScreen(
         animationSpec = tween(durationMillis = 140),
         label = "ringProgress"
     )
+
+    if (settings.tasbeehStealthBlackMode) {
+        var tapOffset by remember { mutableStateOf<Offset?>(null) }
+        var tapPulseSeq by remember { mutableIntStateOf(0) }
+        var stealthSize by remember { mutableStateOf(IntSize.Zero) }
+        var counterLabelSize by remember { mutableStateOf(IntSize.Zero) }
+        val glowAlpha = remember { Animatable(0f) }
+
+        LaunchedEffect(tapPulseSeq) {
+            if (tapPulseSeq > 0) {
+                glowAlpha.snapTo(1f)
+                glowAlpha.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing)
+                )
+            }
+        }
+
+        val glowRadiusPx = with(density) { 130.dp.toPx() }
+        val marginPx = with(density) { 16.dp.toPx() }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { stealthSize = it }
+                    .pointerInput(activeDhikr?.id, settings.edgeGuardEnabled) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val x = down.position.x
+                            val withinSafeArea = !settings.edgeGuardEnabled ||
+                                (x >= edgeGuardPx && x <= size.width - edgeGuardPx)
+                            if (withinSafeArea) {
+                                tapOffset = down.position
+                                tapPulseSeq += 1
+                                viewModel.onTapCount()
+                            }
+                        }
+                    }
+            ) {
+                val currentTap = tapOffset
+                val alpha = glowAlpha.value
+
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    if (currentTap != null && alpha > 0.01f) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFF9BE7C4).copy(alpha = 0.24f * alpha),
+                                    Color(0xFF4CAF82).copy(alpha = 0.10f * alpha),
+                                    Color.Transparent
+                                ),
+                                center = currentTap,
+                                radius = glowRadiusPx
+                            ),
+                            radius = glowRadiusPx,
+                            center = currentTap
+                        )
+                    }
+                }
+
+                if (currentTap != null && alpha > 0.01f) {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.TopStart
+                        ) {
+                            val maxX = (stealthSize.width - counterLabelSize.width - marginPx)
+                                .coerceAtLeast(marginPx)
+                            val maxY = (stealthSize.height - counterLabelSize.height - marginPx)
+                                .coerceAtLeast(marginPx)
+                            val posX = (currentTap.x - counterLabelSize.width / 2f)
+                                .coerceIn(marginPx, maxX)
+                                .roundToInt()
+                            val posY = (currentTap.y - counterLabelSize.height * 0.75f)
+                                .coerceIn(marginPx, maxY)
+                                .roundToInt()
+
+                            Column(
+                                modifier = Modifier
+                                    .absoluteOffset { IntOffset(posX, posY) }
+                                    .onSizeChanged { counterLabelSize = it },
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = count.toString(),
+                                    fontSize = 48.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFE0EFE7).copy(alpha = (alpha * 0.9f).coerceIn(0f, 1f))
+                                )
+                                Text(
+                                    text = "$inCycleCount / $target",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color(0xFF9BE7C4).copy(alpha = (alpha * 0.75f).coerceIn(0f, 1f))
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            IconButton(
+                onClick = { viewModel.exitStealthBlackMode() },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FullscreenExit,
+                    contentDescription = "الخروج من الشاشة السوداء",
+                    tint = Color.White.copy(alpha = 0.22f)
+                )
+            }
+        }
+        return
+    }
 
     val containerModifier = if (settings.tasbeehFullscreen) {
         Modifier
@@ -185,6 +358,12 @@ fun TasbeehScreen(
                             modifier = Modifier.size(14.dp)
                         )
                     }
+                }
+                IconButton(onClick = { viewModel.setTasbeehStealthBlackMode(true) }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bedtime,
+                        contentDescription = "الشاشة السوداء الخافتة"
+                    )
                 }
                 IconButton(onClick = { showQuickSettings = true }) {
                     Icon(
@@ -249,6 +428,17 @@ fun TasbeehScreen(
                                         modifier = Modifier.size(14.dp)
                                     )
                                 }
+                            }
+                            IconButton(
+                                onClick = { viewModel.setTasbeehStealthBlackMode(true) },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bedtime,
+                                    contentDescription = "الشاشة السوداء الخافتة",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                             IconButton(
                                 onClick = { showQuickSettings = true },
@@ -548,6 +738,14 @@ fun TasbeehScreen(
                     label = "وضع ملء الشاشة (Full Screen)",
                     checked = settings.tasbeehFullscreen,
                     onCheckedChange = viewModel::setTasbeehFullscreen
+                )
+                QuickSettingSwitch(
+                    label = "الشاشة السوداء الخافتة للتسبيح",
+                    checked = settings.tasbeehStealthBlackMode,
+                    onCheckedChange = { enabled ->
+                        viewModel.setTasbeehStealthBlackMode(enabled)
+                        if (enabled) showQuickSettings = false
+                    }
                 )
                 QuickSettingSwitch(
                     label = "صوت النقرة عند التسبيح",

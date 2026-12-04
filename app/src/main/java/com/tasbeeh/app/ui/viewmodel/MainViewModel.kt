@@ -403,6 +403,12 @@ class MainViewModel(
     fun setTasbeehFullscreen(enabled: Boolean) = updateSettingsAndReschedule {
         it.copy(tasbeehFullscreen = enabled)
     }
+    fun setTasbeehStealthBlackMode(enabled: Boolean) = updateSettingsAndReschedule {
+        it.copy(tasbeehStealthBlackMode = enabled)
+    }
+    fun exitStealthBlackMode() = updateSettingsAndReschedule {
+        it.copy(tasbeehStealthBlackMode = false, tasbeehFullscreen = false)
+    }
     fun setSoundClickEnabled(enabled: Boolean) = updateSettingsAndReschedule { it.copy(soundClickEnabled = enabled) }
     fun setVolumeKeyCounting(enabled: Boolean) = updateSettingsAndReschedule { it.copy(volumeKeyCountingEnabled = enabled) }
     fun setEdgeGuardEnabled(enabled: Boolean) = updateSettingsAndReschedule { it.copy(edgeGuardEnabled = enabled) }

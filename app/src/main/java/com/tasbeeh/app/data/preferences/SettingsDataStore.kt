@@ -41,6 +41,7 @@ data class AppSettings(
     val hapticOnEveryTap: Boolean = true,
     val hapticOnTargetReached: Boolean = true,
     val tasbeehFullscreen: Boolean = false,
+    val tasbeehStealthBlackMode: Boolean = false,
     val soundClickEnabled: Boolean = false,
     val volumeKeyCountingEnabled: Boolean = true,
     val edgeGuardEnabled: Boolean = true,
@@ -90,6 +91,7 @@ class SettingsDataStore(private val context: Context) {
         val HAPTIC_ON_EVERY_TAP = booleanPreferencesKey("haptic_on_every_tap")
         val HAPTIC_ON_TARGET_REACHED = booleanPreferencesKey("haptic_on_target_reached")
         val TASBEEH_FULLSCREEN = booleanPreferencesKey("tasbeeh_fullscreen")
+        val TASBEEH_STEALTH_BLACK_MODE = booleanPreferencesKey("tasbeeh_stealth_black_mode")
         val SOUND_CLICK_ENABLED = booleanPreferencesKey("sound_click_enabled")
         val VOLUME_KEY_COUNTING = booleanPreferencesKey("volume_key_counting")
         val EDGE_GUARD_ENABLED = booleanPreferencesKey("edge_guard_enabled")
@@ -138,6 +140,7 @@ class SettingsDataStore(private val context: Context) {
             hapticOnEveryTap = prefs[Keys.HAPTIC_ON_EVERY_TAP] ?: (prefs[Keys.HAPTIC_ENABLED] ?: true),
             hapticOnTargetReached = prefs[Keys.HAPTIC_ON_TARGET_REACHED] ?: (prefs[Keys.HAPTIC_ENABLED] ?: true),
             tasbeehFullscreen = prefs[Keys.TASBEEH_FULLSCREEN] ?: false,
+            tasbeehStealthBlackMode = prefs[Keys.TASBEEH_STEALTH_BLACK_MODE] ?: false,
             soundClickEnabled = prefs[Keys.SOUND_CLICK_ENABLED] ?: false,
             volumeKeyCountingEnabled = prefs[Keys.VOLUME_KEY_COUNTING] ?: true,
             edgeGuardEnabled = prefs[Keys.EDGE_GUARD_ENABLED] ?: true,
@@ -194,6 +197,7 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.HAPTIC_ON_EVERY_TAP] = updated.hapticOnEveryTap
             prefs[Keys.HAPTIC_ON_TARGET_REACHED] = updated.hapticOnTargetReached
             prefs[Keys.TASBEEH_FULLSCREEN] = updated.tasbeehFullscreen
+            prefs[Keys.TASBEEH_STEALTH_BLACK_MODE] = updated.tasbeehStealthBlackMode
             prefs[Keys.SOUND_CLICK_ENABLED] = updated.soundClickEnabled
             prefs[Keys.VOLUME_KEY_COUNTING] = updated.volumeKeyCountingEnabled
             prefs[Keys.EDGE_GUARD_ENABLED] = updated.edgeGuardEnabled
