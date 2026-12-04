@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.tasbeeh.app.data.preferences.EveningMode
 import com.tasbeeh.app.data.preferences.MorningMode
 import com.tasbeeh.app.data.preferences.ReminderSoundType
 import com.tasbeeh.app.data.preferences.ThemeMode
@@ -80,21 +81,36 @@ fun SettingsScreen(viewModel: MainViewModel) {
         }
     }
 
-    val maghribToday = remember(
+    val prayerTimesToday = remember(
         settings.latitude,
         settings.longitude,
         settings.maghribOffsetMinutes
     ) {
-        SunsetCalculator.calculateSunset(
+        SunsetCalculator.calculatePrayerTimes(
             latitude = settings.latitude,
             longitude = settings.longitude,
             date = LocalDate.now(),
             zoneId = ZoneId.systemDefault(),
-            offsetMinutes = settings.maghribOffsetMinutes
+            maghribOffsetMinutes = settings.maghribOffsetMinutes
         )
     }
-    val eveningTimeToday = remember(maghribToday, settings.eveningMinutesBeforeMaghrib) {
-        maghribToday.minusMinutes(settings.eveningMinutesBeforeMaghrib.toLong())
+    val eveningScheduledToday = remember(
+        prayerTimesToday,
+        settings.eveningMode,
+        settings.eveningMinutesAfterAsr,
+        settings.eveningMinutesBeforeMaghrib
+    ) {
+        when (settings.eveningMode) {
+            EveningMode.AFTER_ASR -> {
+                val t = prayerTimesToday.asr.plusMinutes(settings.eveningMinutesAfterAsr.toLong())
+                if (t.isAfter(prayerTimesToday.maghrib)) prayerTimesToday.maghrib else t
+            }
+            EveningMode.BEFORE_MAGHRIB -> {
+                val t = prayerTimesToday.maghrib.minusMinutes(settings.eveningMinutesBeforeMaghrib.toLong())
+                if (t.isBefore(prayerTimesToday.asr)) prayerTimesToday.asr else t
+            }
+            EveningMode.SMART -> prayerTimesToday.asr
+        }
     }
 
     val canExactAlarms = ReminderScheduler.canScheduleExactAlarms(context)
@@ -185,16 +201,30 @@ fun SettingsScreen(viewModel: MainViewModel) {
                             onClick = { activeTimeDialog = ActiveTimeDialog.MORNING_FIXED }
                         )
                     } else {
-                        TimeButtonRow(
-                            label = "بداية نافذة الصباح",
-                            time = LocalTime.of(settings.morningSmartStartHour, settings.morningSmartStartMinute),
-                            onClick = { activeTimeDialog = ActiveTimeDialog.MORNING_SMART_START }
-                        )
-                        TimeButtonRow(
-                            label = "نهاية النافذة (الوقت الاحتياطي)",
-                            time = LocalTime.of(settings.morningSmartEndHour, settings.morningSmartEndMinute),
-                            onClick = { activeTimeDialog = ActiveTimeDialog.MORNING_SMART_END }
-                        )
+                        SwitchRow(
+                            label = "تلقائي حسب الصلاة (الفجر ← الظهر)",
+                            checked = settings.morningUsePrayerWindow
+                        ) {
+                            viewModel.setMorningUsePrayerWindow(it)
+                        }
+                        if (settings.morningUsePrayerWindow) {
+                            Text(
+                                text = "الفجر اليوم (${settings.locationLabel}): ${MainViewModel.formatArabicTime(prayerTimesToday.fajr)} • الظهر: ${MainViewModel.formatArabicTime(prayerTimesToday.dhuhr)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            TimeButtonRow(
+                                label = "بداية نافذة الصباح",
+                                time = LocalTime.of(settings.morningSmartStartHour, settings.morningSmartStartMinute),
+                                onClick = { activeTimeDialog = ActiveTimeDialog.MORNING_SMART_START }
+                            )
+                            TimeButtonRow(
+                                label = "نهاية النافذة (الوقت الاحتياطي)",
+                                time = LocalTime.of(settings.morningSmartEndHour, settings.morningSmartEndMinute),
+                                onClick = { activeTimeDialog = ActiveTimeDialog.MORNING_SMART_END }
+                            )
+                        }
                         Text(
                             text = "التأخير بعد أول فتح قفل: ${settings.morningSmartDelayMinutes} دقيقة",
                             style = MaterialTheme.typography.bodyMedium
@@ -217,28 +247,72 @@ fun SettingsScreen(viewModel: MainViewModel) {
 
         // تذكير أذكار المساء والموقع
         item {
-            SettingsCard(title = "تذكير أذكار المساء (أوفلاين)") {
+            SettingsCard(title = "تذكير أذكار المساء (من العصر إلى المغرب)") {
                 SwitchRow("تفعيل تذكير المساء", settings.eveningEnabled) {
                     viewModel.setEveningEnabled(it)
                 }
                 if (settings.eveningEnabled) {
                     HorizontalDivider()
                     Text(
-                        text = "المغرب اليوم (${settings.locationLabel}): ${MainViewModel.formatArabicTime(maghribToday)} • التذكير: ${MainViewModel.formatArabicTime(eveningTimeToday)}",
+                        text = "العصر اليوم (${settings.locationLabel}): ${MainViewModel.formatArabicTime(prayerTimesToday.asr)} • المغرب: ${MainViewModel.formatArabicTime(prayerTimesToday.maghrib)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )
 
-                    Text(
-                        text = "قبل أذان المغرب بـ ${settings.eveningMinutesBeforeMaghrib} دقيقة",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Slider(
-                        value = settings.eveningMinutesBeforeMaghrib.toFloat(),
-                        onValueChange = { viewModel.setEveningMinutesBeforeMaghrib(it.roundToInt()) },
-                        valueRange = 0f..60f,
-                        steps = 11
-                    )
+                    Text("نمط التذكير", style = MaterialTheme.typography.labelLarge)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        EveningMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = settings.eveningMode == mode,
+                                onClick = { viewModel.setEveningMode(mode) },
+                                label = { Text(mode.labelAr) }
+                            )
+                        }
+                    }
+
+                    when (settings.eveningMode) {
+                        EveningMode.SMART -> {
+                            Text(
+                                text = "التأخير بعد أول فتح قفل: ${settings.eveningSmartDelayMinutes} دقيقة",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Slider(
+                                value = settings.eveningSmartDelayMinutes.toFloat(),
+                                onValueChange = { viewModel.setEveningSmartDelay(it.roundToInt()) },
+                                valueRange = 1f..30f,
+                                steps = 28
+                            )
+                            Text(
+                                text = "يراقب فتح الهاتف من أذان العصر، وفي حال عدم الفتح يصلك تنبيه احتياطي قبل المغرب.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        EveningMode.AFTER_ASR -> {
+                            Text(
+                                text = "بعد أذان العصر بـ ${settings.eveningMinutesAfterAsr} دقيقة (${MainViewModel.formatArabicTime(eveningScheduledToday)})",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Slider(
+                                value = settings.eveningMinutesAfterAsr.toFloat(),
+                                onValueChange = { viewModel.setEveningMinutesAfterAsr(it.roundToInt()) },
+                                valueRange = 0f..60f,
+                                steps = 11
+                            )
+                        }
+                        EveningMode.BEFORE_MAGHRIB -> {
+                            Text(
+                                text = "قبل أذان المغرب بـ ${settings.eveningMinutesBeforeMaghrib} دقيقة (${MainViewModel.formatArabicTime(eveningScheduledToday)})",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Slider(
+                                value = settings.eveningMinutesBeforeMaghrib.toFloat(),
+                                onValueChange = { viewModel.setEveningMinutesBeforeMaghrib(it.roundToInt()) },
+                                valueRange = 0f..60f,
+                                steps = 11
+                            )
+                        }
+                    }
 
                     Text(
                         text = "تصحيح وقت المغرب: ${if (settings.maghribOffsetMinutes >= 0) "+" else ""}${settings.maghribOffsetMinutes} دقيقة",

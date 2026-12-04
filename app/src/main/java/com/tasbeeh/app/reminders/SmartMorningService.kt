@@ -15,13 +15,14 @@ import androidx.core.app.ServiceCompat
 import com.tasbeeh.app.MainActivity
 import com.tasbeeh.app.R
 import com.tasbeeh.app.TasbeehApplication
+import com.tasbeeh.app.data.preferences.EveningMode
 import com.tasbeeh.app.data.preferences.MorningMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import java.time.LocalDate
+import java.time.LocalDateTime
 
 class SmartMorningService : Service() {
 
@@ -45,7 +46,7 @@ class SmartMorningService : Service() {
         val notification = NotificationCompat.Builder(this, NotificationChannels.CHANNEL_SMART_FGS)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("سبحتي")
-            .setContentText("في انتظار بداية يومك")
+            .setContentText("في انتظار تذكير الأذكار")
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -90,18 +91,22 @@ class SmartMorningService : Service() {
             try {
                 val app = applicationContext as TasbeehApplication
                 val settings = app.settingsStore.getSettingsSync()
-                val todayStr = LocalDate.now().toString()
+                val now = LocalDateTime.now()
 
-                if (settings.morningEnabled &&
-                    settings.morningMode == MorningMode.SMART &&
-                    settings.lastMorningTriggeredDate != todayStr &&
-                    settings.smartMorningScheduledTriggerAt <= System.currentTimeMillis()
-                ) {
+                if (ReminderScheduler.isMorningSmartWindowWaiting(settings, now)) {
                     val triggerAt = ReminderScheduler.scheduleSmartMorningDelay(
                         applicationContext,
                         settings.morningSmartDelayMinutes
                     )
                     app.settingsStore.setSmartMorningScheduledAt(triggerAt)
+                }
+
+                if (ReminderScheduler.isEveningSmartWindowWaiting(settings, now)) {
+                    val triggerAt = ReminderScheduler.scheduleSmartEveningDelay(
+                        applicationContext,
+                        settings.eveningSmartDelayMinutes
+                    )
+                    app.settingsStore.setSmartEveningScheduledAt(triggerAt)
                 }
             } finally {
                 pendingResult?.finish()
@@ -134,7 +139,7 @@ class SmartMorningService : Service() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                     e is ForegroundServiceStartNotAllowedException
                 ) {
-                    fallbackToFixedMode(context)
+                    fallbackToScheduledMode(context)
                 }
                 false
             }
@@ -146,12 +151,18 @@ class SmartMorningService : Service() {
             }
         }
 
-        private fun fallbackToFixedMode(context: Context) {
+        private fun fallbackToScheduledMode(context: Context) {
             val app = context.applicationContext as? TasbeehApplication ?: return
             CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                app.settingsStore.setMorningMode(MorningMode.FIXED)
+                val current = app.settingsStore.getSettingsSync()
+                val now = LocalDateTime.now()
+                if (ReminderScheduler.isEveningSmartWindowWaiting(current, now)) {
+                    app.settingsStore.setEveningMode(EveningMode.BEFORE_MAGHRIB)
+                } else if (ReminderScheduler.isMorningSmartWindowWaiting(current, now)) {
+                    app.settingsStore.setMorningMode(MorningMode.FIXED)
+                }
                 val updated = app.settingsStore.getSettingsSync()
-                ReminderScheduler.scheduleMorning(context.applicationContext, updated)
+                ReminderScheduler.rescheduleAll(context.applicationContext, updated)
             }
         }
     }

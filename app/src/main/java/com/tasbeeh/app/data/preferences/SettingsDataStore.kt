@@ -28,6 +28,12 @@ enum class MorningMode(val labelAr: String) {
     FIXED("وقت ثابت")
 }
 
+enum class EveningMode(val labelAr: String) {
+    SMART("الوضع الذكي (من العصر إلى المغرب)"),
+    AFTER_ASR("بعد أذان العصر"),
+    BEFORE_MAGHRIB("قبل أذان المغرب")
+}
+
 enum class ReminderSoundType(val channelId: String, val labelAr: String) {
     CUSTOM("adhkar_custom", "نغمتي"),
     SYSTEM("adhkar_system", "نغمة النظام"),
@@ -50,6 +56,7 @@ data class AppSettings(
 
     val morningEnabled: Boolean = true,
     val morningMode: MorningMode = MorningMode.SMART,
+    val morningUsePrayerWindow: Boolean = true,
     val morningFixedHour: Int = 7,
     val morningFixedMinute: Int = 0,
     val morningSmartStartHour: Int = 5,
@@ -62,9 +69,14 @@ data class AppSettings(
     val smartMorningScheduledTriggerAt: Long = 0L,
 
     val eveningEnabled: Boolean = true,
+    val eveningMode: EveningMode = EveningMode.SMART,
+    val eveningMinutesAfterAsr: Int = 10,
     val eveningMinutesBeforeMaghrib: Int = 15,
+    val eveningSmartDelayMinutes: Int = 5,
     val eveningSoundType: ReminderSoundType = ReminderSoundType.CUSTOM,
     val maghribOffsetMinutes: Int = 0,
+    val lastEveningTriggeredDate: String = "",
+    val smartEveningScheduledTriggerAt: Long = 0L,
 
     val locationAuto: Boolean = false,
     val latitude: Double = EgyptGovernorates.defaultGovernorate.latitude,
@@ -100,6 +112,7 @@ class SettingsDataStore(private val context: Context) {
 
         val MORNING_ENABLED = booleanPreferencesKey("morning_enabled")
         val MORNING_MODE = stringPreferencesKey("morning_mode")
+        val MORNING_USE_PRAYER_WINDOW = booleanPreferencesKey("morning_use_prayer_window")
         val MORNING_FIXED_HOUR = intPreferencesKey("morning_fixed_hour")
         val MORNING_FIXED_MINUTE = intPreferencesKey("morning_fixed_minute")
         val MORNING_SMART_START_HOUR = intPreferencesKey("morning_smart_start_hour")
@@ -112,9 +125,14 @@ class SettingsDataStore(private val context: Context) {
         val SMART_MORNING_SCHEDULED_AT = longPreferencesKey("smart_morning_scheduled_at")
 
         val EVENING_ENABLED = booleanPreferencesKey("evening_enabled")
+        val EVENING_MODE = stringPreferencesKey("evening_mode")
+        val EVENING_MINUTES_AFTER_ASR = intPreferencesKey("evening_minutes_after_asr")
         val EVENING_MINUTES_BEFORE_MAGHRIB = intPreferencesKey("evening_minutes_before_maghrib")
+        val EVENING_SMART_DELAY_MINUTES = intPreferencesKey("evening_smart_delay_minutes")
         val EVENING_SOUND_TYPE = stringPreferencesKey("evening_sound_type")
         val MAGHRIB_OFFSET_MINUTES = intPreferencesKey("maghrib_offset_minutes")
+        val LAST_EVENING_TRIGGERED_DATE = stringPreferencesKey("last_evening_triggered_date")
+        val SMART_EVENING_SCHEDULED_AT = longPreferencesKey("smart_evening_scheduled_at")
 
         val LOCATION_AUTO = booleanPreferencesKey("location_auto")
         val LATITUDE = doublePreferencesKey("latitude")
@@ -149,6 +167,7 @@ class SettingsDataStore(private val context: Context) {
 
             morningEnabled = prefs[Keys.MORNING_ENABLED] ?: true,
             morningMode = parseEnum(prefs[Keys.MORNING_MODE], MorningMode.SMART),
+            morningUsePrayerWindow = prefs[Keys.MORNING_USE_PRAYER_WINDOW] ?: true,
             morningFixedHour = prefs[Keys.MORNING_FIXED_HOUR] ?: 7,
             morningFixedMinute = prefs[Keys.MORNING_FIXED_MINUTE] ?: 0,
             morningSmartStartHour = prefs[Keys.MORNING_SMART_START_HOUR] ?: 5,
@@ -161,9 +180,14 @@ class SettingsDataStore(private val context: Context) {
             smartMorningScheduledTriggerAt = prefs[Keys.SMART_MORNING_SCHEDULED_AT] ?: 0L,
 
             eveningEnabled = prefs[Keys.EVENING_ENABLED] ?: true,
+            eveningMode = parseEnum(prefs[Keys.EVENING_MODE], EveningMode.SMART),
+            eveningMinutesAfterAsr = prefs[Keys.EVENING_MINUTES_AFTER_ASR] ?: 10,
             eveningMinutesBeforeMaghrib = prefs[Keys.EVENING_MINUTES_BEFORE_MAGHRIB] ?: 15,
+            eveningSmartDelayMinutes = prefs[Keys.EVENING_SMART_DELAY_MINUTES] ?: 5,
             eveningSoundType = parseEnum(prefs[Keys.EVENING_SOUND_TYPE], ReminderSoundType.CUSTOM),
             maghribOffsetMinutes = prefs[Keys.MAGHRIB_OFFSET_MINUTES] ?: 0,
+            lastEveningTriggeredDate = prefs[Keys.LAST_EVENING_TRIGGERED_DATE] ?: "",
+            smartEveningScheduledTriggerAt = prefs[Keys.SMART_EVENING_SCHEDULED_AT] ?: 0L,
 
             locationAuto = prefs[Keys.LOCATION_AUTO] ?: false,
             latitude = prefs[Keys.LATITUDE] ?: EgyptGovernorates.defaultGovernorate.latitude,
@@ -206,6 +230,7 @@ class SettingsDataStore(private val context: Context) {
 
             prefs[Keys.MORNING_ENABLED] = updated.morningEnabled
             prefs[Keys.MORNING_MODE] = updated.morningMode.name
+            prefs[Keys.MORNING_USE_PRAYER_WINDOW] = updated.morningUsePrayerWindow
             prefs[Keys.MORNING_FIXED_HOUR] = updated.morningFixedHour
             prefs[Keys.MORNING_FIXED_MINUTE] = updated.morningFixedMinute
             prefs[Keys.MORNING_SMART_START_HOUR] = updated.morningSmartStartHour
@@ -218,9 +243,14 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.SMART_MORNING_SCHEDULED_AT] = updated.smartMorningScheduledTriggerAt
 
             prefs[Keys.EVENING_ENABLED] = updated.eveningEnabled
+            prefs[Keys.EVENING_MODE] = updated.eveningMode.name
+            prefs[Keys.EVENING_MINUTES_AFTER_ASR] = updated.eveningMinutesAfterAsr
             prefs[Keys.EVENING_MINUTES_BEFORE_MAGHRIB] = updated.eveningMinutesBeforeMaghrib
+            prefs[Keys.EVENING_SMART_DELAY_MINUTES] = updated.eveningSmartDelayMinutes
             prefs[Keys.EVENING_SOUND_TYPE] = updated.eveningSoundType.name
             prefs[Keys.MAGHRIB_OFFSET_MINUTES] = updated.maghribOffsetMinutes
+            prefs[Keys.LAST_EVENING_TRIGGERED_DATE] = updated.lastEveningTriggeredDate
+            prefs[Keys.SMART_EVENING_SCHEDULED_AT] = updated.smartEveningScheduledTriggerAt
 
             prefs[Keys.LOCATION_AUTO] = updated.locationAuto
             prefs[Keys.LATITUDE] = updated.latitude
@@ -265,6 +295,18 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setLastMorningTriggeredDate(dateStr: String) {
         context.dataStore.edit { it[Keys.LAST_MORNING_TRIGGERED_DATE] = dateStr }
+    }
+
+    suspend fun setSmartEveningScheduledAt(timestampMillis: Long) {
+        context.dataStore.edit { it[Keys.SMART_EVENING_SCHEDULED_AT] = timestampMillis }
+    }
+
+    suspend fun setEveningMode(mode: EveningMode) {
+        context.dataStore.edit { it[Keys.EVENING_MODE] = mode.name }
+    }
+
+    suspend fun setLastEveningTriggeredDate(dateStr: String) {
+        context.dataStore.edit { it[Keys.LAST_EVENING_TRIGGERED_DATE] = dateStr }
     }
 
     suspend fun setAutoBackupTreeUri(uri: String) {

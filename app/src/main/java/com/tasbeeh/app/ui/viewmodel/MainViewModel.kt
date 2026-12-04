@@ -17,6 +17,7 @@ import com.tasbeeh.app.data.local.DailyStatEntity
 import com.tasbeeh.app.data.local.DhikrEntity
 import com.tasbeeh.app.data.local.SessionEntity
 import com.tasbeeh.app.data.preferences.AppSettings
+import com.tasbeeh.app.data.preferences.EveningMode
 import com.tasbeeh.app.data.preferences.MorningMode
 import com.tasbeeh.app.data.preferences.ReminderSoundType
 import com.tasbeeh.app.data.preferences.ThemeMode
@@ -416,6 +417,9 @@ class MainViewModel(
 
     fun setMorningEnabled(enabled: Boolean) = updateSettingsAndReschedule { it.copy(morningEnabled = enabled) }
     fun setMorningMode(mode: MorningMode) = updateSettingsAndReschedule { it.copy(morningMode = mode) }
+    fun setMorningUsePrayerWindow(enabled: Boolean) = updateSettingsAndReschedule {
+        it.copy(morningUsePrayerWindow = enabled)
+    }
     fun setMorningFixedTime(hour: Int, minute: Int) = updateSettingsAndReschedule {
         it.copy(morningFixedHour = hour, morningFixedMinute = minute)
     }
@@ -433,8 +437,15 @@ class MainViewModel(
     }
 
     fun setEveningEnabled(enabled: Boolean) = updateSettingsAndReschedule { it.copy(eveningEnabled = enabled) }
+    fun setEveningMode(mode: EveningMode) = updateSettingsAndReschedule { it.copy(eveningMode = mode) }
+    fun setEveningMinutesAfterAsr(minutes: Int) = updateSettingsAndReschedule {
+        it.copy(eveningMinutesAfterAsr = minutes.coerceIn(0, 120))
+    }
     fun setEveningMinutesBeforeMaghrib(minutes: Int) = updateSettingsAndReschedule {
         it.copy(eveningMinutesBeforeMaghrib = minutes.coerceIn(0, 120))
+    }
+    fun setEveningSmartDelay(minutes: Int) = updateSettingsAndReschedule {
+        it.copy(eveningSmartDelayMinutes = minutes.coerceIn(1, 60))
     }
     fun setMaghribOffset(offsetMinutes: Int) = updateSettingsAndReschedule {
         it.copy(maghribOffsetMinutes = offsetMinutes.coerceIn(-30, 30))

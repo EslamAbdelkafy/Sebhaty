@@ -7,6 +7,7 @@ import com.tasbeeh.app.data.local.DailyStatEntity
 import com.tasbeeh.app.data.local.DhikrEntity
 import com.tasbeeh.app.data.local.SessionEntity
 import com.tasbeeh.app.data.preferences.AppSettings
+import com.tasbeeh.app.data.preferences.EveningMode
 import com.tasbeeh.app.data.preferences.MorningMode
 import com.tasbeeh.app.data.preferences.ReminderSoundType
 import com.tasbeeh.app.data.preferences.SettingsDataStore
@@ -280,6 +281,7 @@ class TasbeehRepository(
                 put("activeDhikrId", settings.activeDhikrId)
                 put("morningEnabled", settings.morningEnabled)
                 put("morningMode", settings.morningMode.name)
+                put("morningUsePrayerWindow", settings.morningUsePrayerWindow)
                 put("morningFixedHour", settings.morningFixedHour)
                 put("morningFixedMinute", settings.morningFixedMinute)
                 put("morningSmartStartHour", settings.morningSmartStartHour)
@@ -289,7 +291,10 @@ class TasbeehRepository(
                 put("morningSmartDelayMinutes", settings.morningSmartDelayMinutes)
                 put("morningSoundType", settings.morningSoundType.name)
                 put("eveningEnabled", settings.eveningEnabled)
+                put("eveningMode", settings.eveningMode.name)
+                put("eveningMinutesAfterAsr", settings.eveningMinutesAfterAsr)
                 put("eveningMinutesBeforeMaghrib", settings.eveningMinutesBeforeMaghrib)
+                put("eveningSmartDelayMinutes", settings.eveningSmartDelayMinutes)
                 put("eveningSoundType", settings.eveningSoundType.name)
                 put("maghribOffsetMinutes", settings.maghribOffsetMinutes)
                 put("locationAuto", settings.locationAuto)
@@ -398,6 +403,7 @@ class TasbeehRepository(
                     activeDhikrId = settingsObj.optLong("activeDhikrId", current.activeDhikrId),
                     morningEnabled = settingsObj.optBoolean("morningEnabled", current.morningEnabled),
                     morningMode = safeEnum(settingsObj.optString("morningMode"), current.morningMode),
+                    morningUsePrayerWindow = settingsObj.optBoolean("morningUsePrayerWindow", current.morningUsePrayerWindow),
                     morningFixedHour = settingsObj.optInt("morningFixedHour", current.morningFixedHour),
                     morningFixedMinute = settingsObj.optInt("morningFixedMinute", current.morningFixedMinute),
                     morningSmartStartHour = settingsObj.optInt("morningSmartStartHour", current.morningSmartStartHour),
@@ -407,7 +413,10 @@ class TasbeehRepository(
                     morningSmartDelayMinutes = settingsObj.optInt("morningSmartDelayMinutes", current.morningSmartDelayMinutes),
                     morningSoundType = safeEnum(settingsObj.optString("morningSoundType"), current.morningSoundType),
                     eveningEnabled = settingsObj.optBoolean("eveningEnabled", current.eveningEnabled),
+                    eveningMode = safeEnum(settingsObj.optString("eveningMode"), current.eveningMode),
+                    eveningMinutesAfterAsr = settingsObj.optInt("eveningMinutesAfterAsr", current.eveningMinutesAfterAsr),
                     eveningMinutesBeforeMaghrib = settingsObj.optInt("eveningMinutesBeforeMaghrib", current.eveningMinutesBeforeMaghrib),
+                    eveningSmartDelayMinutes = settingsObj.optInt("eveningSmartDelayMinutes", current.eveningSmartDelayMinutes),
                     eveningSoundType = safeEnum(settingsObj.optString("eveningSoundType"), current.eveningSoundType),
                     maghribOffsetMinutes = settingsObj.optInt("maghribOffsetMinutes", current.maghribOffsetMinutes),
                     locationAuto = settingsObj.optBoolean("locationAuto", current.locationAuto),

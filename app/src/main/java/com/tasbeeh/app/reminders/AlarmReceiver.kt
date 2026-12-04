@@ -13,10 +13,10 @@ import androidx.core.content.ContextCompat
 import com.tasbeeh.app.MainActivity
 import com.tasbeeh.app.R
 import com.tasbeeh.app.TasbeehApplication
+import com.tasbeeh.app.data.preferences.EveningMode
 import com.tasbeeh.app.data.preferences.MorningMode
 import com.tasbeeh.app.data.preferences.ReminderSoundType
 import com.tasbeeh.app.data.repository.TasbeehRepository
-import com.tasbeeh.app.domain.SunsetCalculator
 import com.tasbeeh.app.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,9 +55,14 @@ class AlarmReceiver : BroadcastReceiver() {
 
                     ReminderScheduler.ACTION_MORNING_BACKUP,
                     ReminderScheduler.ACTION_MORNING_FIRE -> {
-                        SmartMorningService.stopIfRunning(context)
                         if (settings.morningEnabled && settings.lastMorningTriggeredDate != todayStr) {
-                            val body = "حان وقت أذكار الصباح\n${dailyVerse(today)}"
+                            val times = ReminderScheduler.getPrayerTimesForDate(today, settings, ZoneId.systemDefault())
+                            val dhuhrStr = MainViewModel.formatArabicTime(times.dhuhr)
+                            val body = if (settings.morningUsePrayerWindow) {
+                                "حان وقت أذكار الصباح (حتى الظهر $dhuhrStr)\n${dailyVerse(today)}"
+                            } else {
+                                "حان وقت أذكار الصباح\n${dailyVerse(today)}"
+                            }
                             val morningChannelId = if (settings.morningSoundType == ReminderSoundType.CUSTOM) {
                                 NotificationChannels.CHANNEL_MORNING_CUSTOM
                             } else {
@@ -74,19 +79,28 @@ class AlarmReceiver : BroadcastReceiver() {
                         }
                         val refreshed = app.settingsStore.getSettingsSync()
                         ReminderScheduler.scheduleMorning(context, refreshed)
+                        ReminderScheduler.syncUnlockServiceState(context, refreshed)
                     }
 
+                    ReminderScheduler.ACTION_EVENING_WINDOW_START -> {
+                        if (settings.eveningEnabled &&
+                            settings.eveningMode == EveningMode.SMART &&
+                            settings.lastEveningTriggeredDate != todayStr
+                        ) {
+                            app.settingsStore.setSmartEveningScheduledAt(0L)
+                            val started = SmartMorningService.startSafe(context)
+                            if (started) {
+                                ReminderScheduler.scheduleSmartEveningBackup(context, settings)
+                            }
+                        }
+                    }
+
+                    ReminderScheduler.ACTION_EVENING_BACKUP,
                     ReminderScheduler.ACTION_EVENING_FIRE -> {
-                        if (settings.eveningEnabled) {
-                            val maghrib = SunsetCalculator.calculateSunset(
-                                latitude = settings.latitude,
-                                longitude = settings.longitude,
-                                date = today,
-                                zoneId = ZoneId.systemDefault(),
-                                offsetMinutes = settings.maghribOffsetMinutes
-                            )
-                            val maghribStr = MainViewModel.formatArabicTime(maghrib)
-                            val body = "المغرب $maghribStr، حان وقت أذكار المساء\n${dailyVerse(today)}"
+                        if (settings.eveningEnabled && settings.lastEveningTriggeredDate != todayStr) {
+                            val times = ReminderScheduler.getPrayerTimesForDate(today, settings, ZoneId.systemDefault())
+                            val maghribStr = MainViewModel.formatArabicTime(times.maghrib)
+                            val body = "حان وقت أذكار المساء (حتى المغرب $maghribStr)\n${dailyVerse(today)}"
                             val eveningChannelId = if (settings.eveningSoundType == ReminderSoundType.CUSTOM) {
                                 NotificationChannels.CHANNEL_EVENING_CUSTOM
                             } else {
@@ -98,8 +112,12 @@ class AlarmReceiver : BroadcastReceiver() {
                                 channelId = eveningChannelId,
                                 bodyText = body
                             )
+                            app.settingsStore.setLastEveningTriggeredDate(todayStr)
+                            app.settingsStore.setSmartEveningScheduledAt(0L)
                         }
-                        ReminderScheduler.scheduleNextDayEvening(context, settings)
+                        val refreshed = app.settingsStore.getSettingsSync()
+                        ReminderScheduler.scheduleEvening(context, refreshed)
+                        ReminderScheduler.syncUnlockServiceState(context, refreshed)
                     }
 
                     ReminderScheduler.ACTION_STREAK_FIRE -> {

@@ -9,7 +9,9 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import com.tasbeeh.app.data.preferences.AppSettings
+import com.tasbeeh.app.data.preferences.EveningMode
 import com.tasbeeh.app.data.preferences.MorningMode
+import com.tasbeeh.app.domain.PrayerTimes
 import com.tasbeeh.app.domain.SunsetCalculator
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -21,6 +23,8 @@ object ReminderScheduler {
     const val ACTION_MORNING_WINDOW_START = "com.tasbeeh.app.ACTION_MORNING_WINDOW_START"
     const val ACTION_MORNING_BACKUP = "com.tasbeeh.app.ACTION_MORNING_BACKUP"
     const val ACTION_MORNING_FIRE = "com.tasbeeh.app.ACTION_MORNING_FIRE"
+    const val ACTION_EVENING_WINDOW_START = "com.tasbeeh.app.ACTION_EVENING_WINDOW_START"
+    const val ACTION_EVENING_BACKUP = "com.tasbeeh.app.ACTION_EVENING_BACKUP"
     const val ACTION_EVENING_FIRE = "com.tasbeeh.app.ACTION_EVENING_FIRE"
     const val ACTION_STREAK_FIRE = "com.tasbeeh.app.ACTION_STREAK_FIRE"
 
@@ -29,6 +33,8 @@ object ReminderScheduler {
     private const val REQ_MORNING_FIRE = 1003
     private const val REQ_EVENING_FIRE = 1004
     private const val REQ_STREAK_FIRE = 1005
+    private const val REQ_EVENING_WINDOW = 1006
+    private const val REQ_EVENING_BACKUP = 1007
 
     fun canScheduleExactAlarms(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
@@ -59,16 +65,87 @@ object ReminderScheduler {
         runCatching { context.startActivity(intent) }
     }
 
+    fun getPrayerTimesForDate(
+        date: LocalDate,
+        settings: AppSettings,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): PrayerTimes = SunsetCalculator.calculatePrayerTimes(
+        latitude = settings.latitude,
+        longitude = settings.longitude,
+        date = date,
+        zoneId = zone,
+        maghribOffsetMinutes = settings.maghribOffsetMinutes
+    )
+
+    fun getMorningWindow(
+        date: LocalDate,
+        settings: AppSettings,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): Pair<LocalTime, LocalTime> {
+        return if (settings.morningUsePrayerWindow) {
+            val times = getPrayerTimesForDate(date, settings, zone)
+            times.fajr to times.dhuhr
+        } else {
+            LocalTime.of(settings.morningSmartStartHour, settings.morningSmartStartMinute) to
+                LocalTime.of(settings.morningSmartEndHour, settings.morningSmartEndMinute)
+        }
+    }
+
+    fun isMorningSmartWindowWaiting(
+        settings: AppSettings,
+        now: LocalDateTime = LocalDateTime.now(),
+        zone: ZoneId = ZoneId.systemDefault()
+    ): Boolean {
+        if (!settings.morningEnabled || settings.morningMode != MorningMode.SMART) return false
+        val today = now.toLocalDate()
+        if (settings.lastMorningTriggeredDate == today.toString()) return false
+        if (settings.smartMorningScheduledTriggerAt > System.currentTimeMillis()) return false
+        val (startTime, endTime) = getMorningWindow(today, settings, zone)
+        val startToday = LocalDateTime.of(today, startTime)
+        val endToday = if (endTime.isAfter(startTime)) {
+            LocalDateTime.of(today, endTime)
+        } else {
+            LocalDateTime.of(today.plusDays(1), endTime)
+        }
+        return !now.isBefore(startToday) && now.isBefore(endToday)
+    }
+
+    fun isEveningSmartWindowWaiting(
+        settings: AppSettings,
+        now: LocalDateTime = LocalDateTime.now(),
+        zone: ZoneId = ZoneId.systemDefault()
+    ): Boolean {
+        if (!settings.eveningEnabled || settings.eveningMode != EveningMode.SMART) return false
+        val today = now.toLocalDate()
+        if (settings.lastEveningTriggeredDate == today.toString()) return false
+        if (settings.smartEveningScheduledTriggerAt > System.currentTimeMillis()) return false
+        val times = getPrayerTimesForDate(today, settings, zone)
+        val asrToday = LocalDateTime.of(today, times.asr)
+        val maghribToday = LocalDateTime.of(today, times.maghrib)
+        return !now.isBefore(asrToday) && now.isBefore(maghribToday)
+    }
+
+    fun syncUnlockServiceState(context: Context, settings: AppSettings) {
+        if (isMorningSmartWindowWaiting(settings) || isEveningSmartWindowWaiting(settings)) {
+            SmartMorningService.startSafe(context)
+        } else {
+            SmartMorningService.stopIfRunning(context)
+        }
+    }
+
     fun rescheduleAll(context: Context, settings: AppSettings) {
         scheduleMorning(context, settings)
         scheduleEvening(context, settings)
         scheduleStreakReminder(context, settings)
+        syncUnlockServiceState(context, settings)
     }
 
     fun scheduleMorning(context: Context, settings: AppSettings) {
         cancelMorningAlarms(context)
         if (!settings.morningEnabled) {
-            SmartMorningService.stopIfRunning(context)
+            if (!isEveningSmartWindowWaiting(settings)) {
+                SmartMorningService.stopIfRunning(context)
+            }
             return
         }
 
@@ -78,7 +155,9 @@ object ReminderScheduler {
         val todayStr = today.toString()
 
         if (settings.morningMode == MorningMode.FIXED) {
-            SmartMorningService.stopIfRunning(context)
+            if (!isEveningSmartWindowWaiting(settings)) {
+                SmartMorningService.stopIfRunning(context)
+            }
             val fixedTime = LocalTime.of(settings.morningFixedHour, settings.morningFixedMinute)
             var target = LocalDateTime.of(today, fixedTime)
             if (!target.isAfter(now) || settings.lastMorningTriggeredDate == todayStr) {
@@ -92,11 +171,7 @@ object ReminderScheduler {
             return
         }
 
-        // الوضع الذكي
-        val startTime = LocalTime.of(settings.morningSmartStartHour, settings.morningSmartStartMinute)
-        val endTime = LocalTime.of(settings.morningSmartEndHour, settings.morningSmartEndMinute)
-
-        // إذا كان هناك موعد مجدول بعد فتح القفل اليوم ولم ينتهِ بعد
+        // الوضع الذكي (الفجر -> الظهر أو النافذة المخصصة)
         if (settings.smartMorningScheduledTriggerAt > System.currentTimeMillis() &&
             settings.lastMorningTriggeredDate != todayStr
         ) {
@@ -108,6 +183,7 @@ object ReminderScheduler {
             return
         }
 
+        val (startTime, endTime) = getMorningWindow(today, settings, zone)
         val startToday = LocalDateTime.of(today, startTime)
         val endToday = if (endTime.isAfter(startTime)) {
             LocalDateTime.of(today, endTime)
@@ -119,7 +195,6 @@ object ReminderScheduler {
             !now.isBefore(startToday) &&
             now.isBefore(endToday)
         ) {
-            // نحن حاليًا داخل نافذة الصباح ولم يتم التذكير اليوم
             SmartMorningService.startSafe(context)
             setExactOrIdle(
                 context,
@@ -127,11 +202,14 @@ object ReminderScheduler {
                 alarmPendingIntent(context, ACTION_MORNING_BACKUP, REQ_MORNING_BACKUP)
             )
         } else {
-            SmartMorningService.stopIfRunning(context)
+            if (!isEveningSmartWindowWaiting(settings)) {
+                SmartMorningService.stopIfRunning(context)
+            }
             val nextStart = if (now.isBefore(startToday) && settings.lastMorningTriggeredDate != todayStr) {
                 startToday
             } else {
-                LocalDateTime.of(today.plusDays(1), startTime)
+                val (tomorrowStart, _) = getMorningWindow(today.plusDays(1), settings, zone)
+                LocalDateTime.of(today.plusDays(1), tomorrowStart)
             }
             setExactOrIdle(
                 context,
@@ -156,8 +234,7 @@ object ReminderScheduler {
         val zone = ZoneId.systemDefault()
         val now = LocalDateTime.now(zone)
         val today = now.toLocalDate()
-        val startTime = LocalTime.of(settings.morningSmartStartHour, settings.morningSmartStartMinute)
-        val endTime = LocalTime.of(settings.morningSmartEndHour, settings.morningSmartEndMinute)
+        val (startTime, endTime) = getMorningWindow(today, settings, zone)
         val endToday = if (endTime.isAfter(startTime)) {
             LocalDateTime.of(today, endTime)
         } else {
@@ -173,15 +250,68 @@ object ReminderScheduler {
     }
 
     fun scheduleEvening(context: Context, settings: AppSettings) {
-        cancelAlarm(context, ACTION_EVENING_FIRE, REQ_EVENING_FIRE)
-        if (!settings.eveningEnabled) return
+        cancelEveningAlarms(context)
+        if (!settings.eveningEnabled) {
+            if (!isMorningSmartWindowWaiting(settings)) {
+                SmartMorningService.stopIfRunning(context)
+            }
+            return
+        }
 
         val zone = ZoneId.systemDefault()
         val now = LocalDateTime.now(zone)
-        var targetDate = LocalDate.now(zone)
-        var targetDateTime = computeEveningReminderDateTime(targetDate, settings, zone)
+        val today = now.toLocalDate()
+        val todayStr = today.toString()
 
-        if (!targetDateTime.isAfter(now)) {
+        if (settings.eveningMode == EveningMode.SMART) {
+            if (settings.smartEveningScheduledTriggerAt > System.currentTimeMillis() &&
+                settings.lastEveningTriggeredDate != todayStr
+            ) {
+                setExactOrIdle(
+                    context,
+                    settings.smartEveningScheduledTriggerAt,
+                    alarmPendingIntent(context, ACTION_EVENING_FIRE, REQ_EVENING_FIRE)
+                )
+                return
+            }
+
+            val todayTimes = getPrayerTimesForDate(today, settings, zone)
+            val asrToday = LocalDateTime.of(today, todayTimes.asr)
+            val maghribToday = LocalDateTime.of(today, todayTimes.maghrib)
+
+            if (settings.lastEveningTriggeredDate != todayStr &&
+                !now.isBefore(asrToday) &&
+                now.isBefore(maghribToday)
+            ) {
+                SmartMorningService.startSafe(context)
+                scheduleSmartEveningBackup(context, settings)
+            } else {
+                if (!isMorningSmartWindowWaiting(settings)) {
+                    SmartMorningService.stopIfRunning(context)
+                }
+                val nextStart = if (now.isBefore(asrToday) && settings.lastEveningTriggeredDate != todayStr) {
+                    asrToday
+                } else {
+                    val tomorrow = today.plusDays(1)
+                    val tomorrowTimes = getPrayerTimesForDate(tomorrow, settings, zone)
+                    LocalDateTime.of(tomorrow, tomorrowTimes.asr)
+                }
+                setExactOrIdle(
+                    context,
+                    nextStart.atZone(zone).toInstant().toEpochMilli(),
+                    alarmPendingIntent(context, ACTION_EVENING_WINDOW_START, REQ_EVENING_WINDOW)
+                )
+            }
+            return
+        }
+
+        if (!isMorningSmartWindowWaiting(settings)) {
+            SmartMorningService.stopIfRunning(context)
+        }
+
+        var targetDate = today
+        var targetDateTime = computeEveningReminderDateTime(targetDate, settings, zone)
+        if (!targetDateTime.isAfter(now) || settings.lastEveningTriggeredDate == todayStr) {
             targetDate = targetDate.plusDays(1)
             targetDateTime = computeEveningReminderDateTime(targetDate, settings, zone)
         }
@@ -193,17 +323,41 @@ object ReminderScheduler {
         )
     }
 
-    fun scheduleNextDayEvening(context: Context, settings: AppSettings) {
-        cancelAlarm(context, ACTION_EVENING_FIRE, REQ_EVENING_FIRE)
-        if (!settings.eveningEnabled) return
-        val zone = ZoneId.systemDefault()
-        val tomorrow = LocalDate.now(zone).plusDays(1)
-        val targetDateTime = computeEveningReminderDateTime(tomorrow, settings, zone)
+    fun scheduleSmartEveningDelay(context: Context, delayMinutes: Int): Long {
+        val triggerAt = System.currentTimeMillis() + delayMinutes.coerceAtLeast(1) * 60_000L
+        cancelAlarm(context, ACTION_EVENING_BACKUP, REQ_EVENING_BACKUP)
         setExactOrIdle(
             context,
-            targetDateTime.atZone(zone).toInstant().toEpochMilli(),
+            triggerAt,
             alarmPendingIntent(context, ACTION_EVENING_FIRE, REQ_EVENING_FIRE)
         )
+        return triggerAt
+    }
+
+    fun scheduleSmartEveningBackup(context: Context, settings: AppSettings) {
+        val zone = ZoneId.systemDefault()
+        val now = LocalDateTime.now(zone)
+        val today = now.toLocalDate()
+        val times = getPrayerTimesForDate(today, settings, zone)
+        val asrToday = LocalDateTime.of(today, times.asr)
+        val maghribToday = LocalDateTime.of(today, times.maghrib)
+        val tenMinBefore = maghribToday.minusMinutes(10L)
+        val backupTime = when {
+            tenMinBefore.isAfter(now) && !tenMinBefore.isBefore(asrToday) -> tenMinBefore
+            maghribToday.isAfter(now) -> maghribToday
+            else -> null
+        }
+        if (backupTime != null) {
+            setExactOrIdle(
+                context,
+                backupTime.atZone(zone).toInstant().toEpochMilli(),
+                alarmPendingIntent(context, ACTION_EVENING_BACKUP, REQ_EVENING_BACKUP)
+            )
+        }
+    }
+
+    fun scheduleNextDayEvening(context: Context, settings: AppSettings) {
+        scheduleEvening(context, settings)
     }
 
     private fun computeEveningReminderDateTime(
@@ -211,15 +365,21 @@ object ReminderScheduler {
         settings: AppSettings,
         zone: ZoneId
     ): LocalDateTime {
-        val maghrib = SunsetCalculator.calculateSunset(
-            latitude = settings.latitude,
-            longitude = settings.longitude,
-            date = date,
-            zoneId = zone,
-            offsetMinutes = settings.maghribOffsetMinutes
-        )
-        return LocalDateTime.of(date, maghrib)
-            .minusMinutes(settings.eveningMinutesBeforeMaghrib.toLong())
+        val times = getPrayerTimesForDate(date, settings, zone)
+        val asrDateTime = LocalDateTime.of(date, times.asr)
+        val maghribDateTime = LocalDateTime.of(date, times.maghrib)
+
+        return when (settings.eveningMode) {
+            EveningMode.AFTER_ASR -> {
+                val candidate = asrDateTime.plusMinutes(settings.eveningMinutesAfterAsr.toLong())
+                if (candidate.isAfter(maghribDateTime)) maghribDateTime else candidate
+            }
+            EveningMode.BEFORE_MAGHRIB,
+            EveningMode.SMART -> {
+                val candidate = maghribDateTime.minusMinutes(settings.eveningMinutesBeforeMaghrib.toLong())
+                if (candidate.isBefore(asrDateTime)) asrDateTime else candidate
+            }
+        }
     }
 
     fun scheduleStreakReminder(context: Context, settings: AppSettings) {
@@ -261,6 +421,12 @@ object ReminderScheduler {
         cancelAlarm(context, ACTION_MORNING_WINDOW_START, REQ_MORNING_WINDOW)
         cancelAlarm(context, ACTION_MORNING_BACKUP, REQ_MORNING_BACKUP)
         cancelAlarm(context, ACTION_MORNING_FIRE, REQ_MORNING_FIRE)
+    }
+
+    fun cancelEveningAlarms(context: Context) {
+        cancelAlarm(context, ACTION_EVENING_WINDOW_START, REQ_EVENING_WINDOW)
+        cancelAlarm(context, ACTION_EVENING_BACKUP, REQ_EVENING_BACKUP)
+        cancelAlarm(context, ACTION_EVENING_FIRE, REQ_EVENING_FIRE)
     }
 
     private fun cancelAlarm(context: Context, action: String, requestCode: Int) {
