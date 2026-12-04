@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -62,6 +63,7 @@ fun AdhkarScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var editingDhikr by remember { mutableStateOf<DhikrEntity?>(null) }
     var deletingDhikr by remember { mutableStateOf<DhikrEntity?>(null) }
+    var targetSetupDhikr by remember { mutableStateOf<DhikrEntity?>(null) }
 
     val filtered = remember(adhkar, searchQuery) {
         if (searchQuery.isBlank()) adhkar
@@ -111,7 +113,7 @@ fun AdhkarScreen(
                 contentPadding = PaddingValues(bottom = 88.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                itemsIndexed(filtered, key = { _, item -> item.id }) { index, item ->
+                itemsIndexed(filtered, key = { _, item -> item.id }) { _, item ->
                     val isSelected = item.id == activeDhikr?.id
                     val originalIndex = adhkar.indexOfFirst { it.id == item.id }
 
@@ -166,14 +168,25 @@ fun AdhkarScreen(
                             ) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Surface(
+                                        modifier = Modifier.clickable { targetSetupDhikr = item },
                                         shape = RoundedCornerShape(8.dp),
                                         color = MaterialTheme.colorScheme.secondaryContainer
                                     ) {
-                                        Text(
-                                            text = "الهدف: ${item.targetCount}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Flag,
+                                                contentDescription = "تحديد الهدف والبدء",
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = "الهدف: ${item.targetCount}",
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        }
                                     }
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
@@ -234,6 +247,20 @@ fun AdhkarScreen(
                 }
             }
         }
+    }
+
+    targetSetupDhikr?.let { targetItem ->
+        TargetCountDialog(
+            title = "تحديد الهدف قبل البدء",
+            initialTarget = targetItem.targetCount,
+            confirmLabel = "بدء التسبيح",
+            onDismiss = { targetSetupDhikr = null },
+            onConfirm = { chosenTarget ->
+                viewModel.selectDhikrWithTarget(targetItem, chosenTarget)
+                targetSetupDhikr = null
+                onDhikrSelected()
+            }
+        )
     }
 
     if (showAddDialog) {

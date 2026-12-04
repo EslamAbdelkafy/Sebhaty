@@ -132,8 +132,14 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     }
                 }
                 HorizontalDivider()
-                SwitchRow("الاهتزاز عند التسبيح", settings.hapticEnabled) {
-                    viewModel.setHapticEnabled(it)
+                SwitchRow("الاهتزاز مع كل تسبيحة", settings.hapticOnEveryTap) {
+                    viewModel.setHapticOnEveryTap(it)
+                }
+                SwitchRow("الاهتزاز عند الوصول للهدف", settings.hapticOnTargetReached) {
+                    viewModel.setHapticOnTargetReached(it)
+                }
+                SwitchRow("وضع ملء الشاشة للتسبيح", settings.tasbeehFullscreen) {
+                    viewModel.setTasbeehFullscreen(it)
                 }
                 SwitchRow("صوت النقرة عند التسبيح", settings.soundClickEnabled) {
                     viewModel.setSoundClickEnabled(it)

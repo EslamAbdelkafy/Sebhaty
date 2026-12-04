@@ -1,6 +1,7 @@
 package com.tasbeeh.app.data.repository
 
 import androidx.room.withTransaction
+import com.tasbeeh.app.data.backup.AutoBackupManager
 import com.tasbeeh.app.data.local.AppDatabase
 import com.tasbeeh.app.data.local.DailyStatEntity
 import com.tasbeeh.app.data.local.DhikrEntity
@@ -10,7 +11,15 @@ import com.tasbeeh.app.data.preferences.MorningMode
 import com.tasbeeh.app.data.preferences.ReminderSoundType
 import com.tasbeeh.app.data.preferences.SettingsDataStore
 import com.tasbeeh.app.data.preferences.ThemeMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -20,11 +29,16 @@ import java.time.format.DateTimeFormatter
 
 class TasbeehRepository(
     private val database: AppDatabase,
-    private val settingsStore: SettingsDataStore
+    private val settingsStore: SettingsDataStore,
+    private val autoBackupManager: AutoBackupManager? = null
 ) {
     private val dhikrDao = database.dhikrDao()
     private val sessionDao = database.sessionDao()
     private val dailyStatDao = database.dailyStatDao()
+
+    private val backupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val backupMutex = Mutex()
+    private var debouncedBackupJob: Job? = null
 
     fun observeAdhkar(): Flow<List<DhikrEntity>> = dhikrDao.observeAll()
     fun observeSessions(): Flow<List<SessionEntity>> = sessionDao.observeAll()
@@ -49,6 +63,7 @@ class TasbeehRepository(
                 dailyStatDao.upsert(existing.copy(totalCount = existing.totalCount + delta))
             }
         }
+        scheduleAutoBackup(immediate = false)
     }
 
     suspend fun saveSessionIfNonZero(
@@ -82,17 +97,19 @@ class TasbeehRepository(
                 dailyStatDao.upsert(existing.copy(sessionsCount = existing.sessionsCount + 1))
             }
         }
+        scheduleAutoBackup(immediate = true)
     }
 
     suspend fun resetDhikrCurrentCount(dhikrId: Long) {
         dhikrDao.resetCurrentCount(dhikrId)
+        scheduleAutoBackup(immediate = true)
     }
 
     suspend fun addDhikr(text: String, targetCount: Int): Long {
         val cleanText = text.trim()
         val safeTarget = targetCount.coerceIn(1, 100_000)
         val maxOrder = dhikrDao.getMaxSortOrder()
-        return dhikrDao.insert(
+        val id = dhikrDao.insert(
             DhikrEntity(
                 text = cleanText,
                 targetCount = safeTarget,
@@ -102,31 +119,82 @@ class TasbeehRepository(
                 isDefault = false
             )
         )
+        scheduleAutoBackup(immediate = true)
+        return id
     }
 
     suspend fun updateDhikr(dhikr: DhikrEntity) {
         dhikrDao.update(dhikr.copy(text = dhikr.text.trim(), targetCount = dhikr.targetCount.coerceIn(1, 100_000)))
+        scheduleAutoBackup(immediate = true)
     }
 
     suspend fun deleteDhikr(dhikr: DhikrEntity) {
         dhikrDao.delete(dhikr)
+        scheduleAutoBackup(immediate = true)
     }
 
     suspend fun updateSortOrders(reordered: List<DhikrEntity>) {
         val updated = reordered.mapIndexed { idx, item -> item.copy(sortOrder = idx) }
         dhikrDao.updateAll(updated)
+        scheduleAutoBackup(immediate = true)
     }
 
     suspend fun setActiveDhikrId(id: Long) {
         settingsStore.setActiveDhikrId(id)
+        scheduleAutoBackup(immediate = false)
     }
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
         settingsStore.setOnboardingCompleted(completed)
+        scheduleAutoBackup(immediate = true)
     }
 
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
         settingsStore.updateSettings(transform)
+        scheduleAutoBackup(immediate = false)
+    }
+
+    suspend fun setAutoBackupTreeUri(uri: String) {
+        settingsStore.setAutoBackupTreeUri(uri)
+        performAutoBackupNow()
+    }
+
+    fun scheduleAutoBackup(immediate: Boolean = false) {
+        if (autoBackupManager == null) return
+        debouncedBackupJob?.cancel()
+        debouncedBackupJob = backupScope.launch {
+            if (!immediate) {
+                delay(1000L)
+            }
+            performAutoBackupNow()
+        }
+    }
+
+    suspend fun performAutoBackupNow(): Boolean {
+        val manager = autoBackupManager ?: return false
+        return backupMutex.withLock {
+            val json = exportBackupJson()
+            val treeUri = settingsStore.getSettingsSync().autoBackupTreeUri
+            val saved = manager.saveSingleAutoBackup(json, treeUri)
+            if (saved) {
+                settingsStore.setLastAutoBackupAt(System.currentTimeMillis())
+            }
+            saved
+        }
+    }
+
+    suspend fun restoreFromAutoBackup(): Result<Unit> {
+        val manager = autoBackupManager ?: return Result.failure(IllegalStateException("Backup manager unavailable"))
+        val treeUri = settingsStore.getSettingsSync().autoBackupTreeUri
+        val raw = manager.readLatestAutoBackup(treeUri)
+            ?: return Result.failure(IllegalStateException("No automatic backup found"))
+        return importBackupJson(raw)
+    }
+
+    suspend fun hasAutoBackup(): Boolean {
+        val manager = autoBackupManager ?: return false
+        val treeUri = settingsStore.getSettingsSync().autoBackupTreeUri
+        return manager.hasInternalBackup() || !manager.readLatestAutoBackup(treeUri).isNullOrBlank()
     }
 
     suspend fun exportSessionsCsv(): String {
@@ -198,8 +266,12 @@ class TasbeehRepository(
             })
 
             put("settings", JSONObject().apply {
+                put("onboardingCompleted", settings.onboardingCompleted)
                 put("themeMode", settings.themeMode.name)
                 put("hapticEnabled", settings.hapticEnabled)
+                put("hapticOnEveryTap", settings.hapticOnEveryTap)
+                put("hapticOnTargetReached", settings.hapticOnTargetReached)
+                put("tasbeehFullscreen", settings.tasbeehFullscreen)
                 put("soundClickEnabled", settings.soundClickEnabled)
                 put("volumeKeyCountingEnabled", settings.volumeKeyCountingEnabled)
                 put("edgeGuardEnabled", settings.edgeGuardEnabled)
@@ -229,6 +301,7 @@ class TasbeehRepository(
                 put("streakReminderSoundType", settings.streakReminderSoundType.name)
                 put("streakMinDaily", settings.streakMinDaily)
                 put("streakRestDayOfWeek", settings.streakRestDayOfWeek)
+                put("autoBackupTreeUri", settings.autoBackupTreeUri)
             })
         }
         return root.toString(2)
@@ -306,9 +379,16 @@ class TasbeehRepository(
 
         if (settingsObj != null) {
             settingsStore.updateSettings { current ->
+                val legacyHaptic = settingsObj.optBoolean("hapticEnabled", current.hapticEnabled)
+                val onEveryTap = settingsObj.optBoolean("hapticOnEveryTap", legacyHaptic)
+                val onTarget = settingsObj.optBoolean("hapticOnTargetReached", legacyHaptic)
                 current.copy(
+                    onboardingCompleted = settingsObj.optBoolean("onboardingCompleted", current.onboardingCompleted),
                     themeMode = safeEnum(settingsObj.optString("themeMode"), current.themeMode),
-                    hapticEnabled = settingsObj.optBoolean("hapticEnabled", current.hapticEnabled),
+                    hapticEnabled = onEveryTap || onTarget,
+                    hapticOnEveryTap = onEveryTap,
+                    hapticOnTargetReached = onTarget,
+                    tasbeehFullscreen = settingsObj.optBoolean("tasbeehFullscreen", current.tasbeehFullscreen),
                     soundClickEnabled = settingsObj.optBoolean("soundClickEnabled", current.soundClickEnabled),
                     volumeKeyCountingEnabled = settingsObj.optBoolean("volumeKeyCountingEnabled", current.volumeKeyCountingEnabled),
                     edgeGuardEnabled = settingsObj.optBoolean("edgeGuardEnabled", current.edgeGuardEnabled),
@@ -337,10 +417,14 @@ class TasbeehRepository(
                     streakReminderMinute = settingsObj.optInt("streakReminderMinute", current.streakReminderMinute),
                     streakReminderSoundType = safeEnum(settingsObj.optString("streakReminderSoundType"), current.streakReminderSoundType),
                     streakMinDaily = settingsObj.optInt("streakMinDaily", current.streakMinDaily),
-                    streakRestDayOfWeek = settingsObj.optInt("streakRestDayOfWeek", current.streakRestDayOfWeek)
+                    streakRestDayOfWeek = settingsObj.optInt("streakRestDayOfWeek", current.streakRestDayOfWeek),
+                    autoBackupTreeUri = current.autoBackupTreeUri.ifBlank {
+                        settingsObj.optString("autoBackupTreeUri", "")
+                    }
                 )
             }
         }
+        performAutoBackupNow()
     }
 
     private inline fun <reified T : Enum<T>> safeEnum(raw: String, fallback: T): T {

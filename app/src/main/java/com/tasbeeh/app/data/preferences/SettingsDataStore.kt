@@ -38,6 +38,9 @@ data class AppSettings(
     val onboardingCompleted: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val hapticEnabled: Boolean = true,
+    val hapticOnEveryTap: Boolean = true,
+    val hapticOnTargetReached: Boolean = true,
+    val tasbeehFullscreen: Boolean = false,
     val soundClickEnabled: Boolean = false,
     val volumeKeyCountingEnabled: Boolean = true,
     val edgeGuardEnabled: Boolean = true,
@@ -72,7 +75,10 @@ data class AppSettings(
     val streakReminderMinute: Int = 30,
     val streakReminderSoundType: ReminderSoundType = ReminderSoundType.SYSTEM,
     val streakMinDaily: Int = 33,
-    val streakRestDayOfWeek: Int = 5 // الجمعة افتراضيًا (1=Monday .. 7=Sunday, 0=بدون)
+    val streakRestDayOfWeek: Int = 5, // الجمعة افتراضيًا (1=Monday .. 7=Sunday, 0=بدون)
+
+    val autoBackupTreeUri: String = "",
+    val lastAutoBackupAt: Long = 0L
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -81,6 +87,9 @@ class SettingsDataStore(private val context: Context) {
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val HAPTIC_ENABLED = booleanPreferencesKey("haptic_enabled")
+        val HAPTIC_ON_EVERY_TAP = booleanPreferencesKey("haptic_on_every_tap")
+        val HAPTIC_ON_TARGET_REACHED = booleanPreferencesKey("haptic_on_target_reached")
+        val TASBEEH_FULLSCREEN = booleanPreferencesKey("tasbeeh_fullscreen")
         val SOUND_CLICK_ENABLED = booleanPreferencesKey("sound_click_enabled")
         val VOLUME_KEY_COUNTING = booleanPreferencesKey("volume_key_counting")
         val EDGE_GUARD_ENABLED = booleanPreferencesKey("edge_guard_enabled")
@@ -116,6 +125,9 @@ class SettingsDataStore(private val context: Context) {
         val STREAK_REMINDER_SOUND_TYPE = stringPreferencesKey("streak_reminder_sound_type")
         val STREAK_MIN_DAILY = intPreferencesKey("streak_min_daily")
         val STREAK_REST_DAY = intPreferencesKey("streak_rest_day")
+
+        val AUTO_BACKUP_TREE_URI = stringPreferencesKey("auto_backup_tree_uri")
+        val LAST_AUTO_BACKUP_AT = longPreferencesKey("last_auto_backup_at")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -123,6 +135,9 @@ class SettingsDataStore(private val context: Context) {
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
             themeMode = parseEnum(prefs[Keys.THEME_MODE], ThemeMode.SYSTEM),
             hapticEnabled = prefs[Keys.HAPTIC_ENABLED] ?: true,
+            hapticOnEveryTap = prefs[Keys.HAPTIC_ON_EVERY_TAP] ?: (prefs[Keys.HAPTIC_ENABLED] ?: true),
+            hapticOnTargetReached = prefs[Keys.HAPTIC_ON_TARGET_REACHED] ?: (prefs[Keys.HAPTIC_ENABLED] ?: true),
+            tasbeehFullscreen = prefs[Keys.TASBEEH_FULLSCREEN] ?: false,
             soundClickEnabled = prefs[Keys.SOUND_CLICK_ENABLED] ?: false,
             volumeKeyCountingEnabled = prefs[Keys.VOLUME_KEY_COUNTING] ?: true,
             edgeGuardEnabled = prefs[Keys.EDGE_GUARD_ENABLED] ?: true,
@@ -160,7 +175,10 @@ class SettingsDataStore(private val context: Context) {
                 ReminderSoundType.SYSTEM
             ),
             streakMinDaily = prefs[Keys.STREAK_MIN_DAILY] ?: 33,
-            streakRestDayOfWeek = prefs[Keys.STREAK_REST_DAY] ?: 5
+            streakRestDayOfWeek = prefs[Keys.STREAK_REST_DAY] ?: 5,
+
+            autoBackupTreeUri = prefs[Keys.AUTO_BACKUP_TREE_URI] ?: "",
+            lastAutoBackupAt = prefs[Keys.LAST_AUTO_BACKUP_AT] ?: 0L
         )
     }
 
@@ -172,7 +190,10 @@ class SettingsDataStore(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[Keys.ONBOARDING_COMPLETED] = updated.onboardingCompleted
             prefs[Keys.THEME_MODE] = updated.themeMode.name
-            prefs[Keys.HAPTIC_ENABLED] = updated.hapticEnabled
+            prefs[Keys.HAPTIC_ENABLED] = updated.hapticOnEveryTap || updated.hapticOnTargetReached
+            prefs[Keys.HAPTIC_ON_EVERY_TAP] = updated.hapticOnEveryTap
+            prefs[Keys.HAPTIC_ON_TARGET_REACHED] = updated.hapticOnTargetReached
+            prefs[Keys.TASBEEH_FULLSCREEN] = updated.tasbeehFullscreen
             prefs[Keys.SOUND_CLICK_ENABLED] = updated.soundClickEnabled
             prefs[Keys.VOLUME_KEY_COUNTING] = updated.volumeKeyCountingEnabled
             prefs[Keys.EDGE_GUARD_ENABLED] = updated.edgeGuardEnabled
@@ -208,6 +229,9 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.STREAK_REMINDER_SOUND_TYPE] = updated.streakReminderSoundType.name
             prefs[Keys.STREAK_MIN_DAILY] = updated.streakMinDaily
             prefs[Keys.STREAK_REST_DAY] = updated.streakRestDayOfWeek
+
+            prefs[Keys.AUTO_BACKUP_TREE_URI] = updated.autoBackupTreeUri
+            prefs[Keys.LAST_AUTO_BACKUP_AT] = updated.lastAutoBackupAt
         }
     }
 
@@ -237,6 +261,14 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setLastMorningTriggeredDate(dateStr: String) {
         context.dataStore.edit { it[Keys.LAST_MORNING_TRIGGERED_DATE] = dateStr }
+    }
+
+    suspend fun setAutoBackupTreeUri(uri: String) {
+        context.dataStore.edit { it[Keys.AUTO_BACKUP_TREE_URI] = uri }
+    }
+
+    suspend fun setLastAutoBackupAt(timestampMillis: Long) {
+        context.dataStore.edit { it[Keys.LAST_AUTO_BACKUP_AT] = timestampMillis }
     }
 
     private inline fun <reified T : Enum<T>> parseEnum(raw: String?, default: T): T {

@@ -6,11 +6,12 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [DhikrEntity::class, SessionEntity::class, DailyStatEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -29,12 +30,43 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val now = System.currentTimeMillis()
+                var nextOrder = 18
+                db.query("SELECT COALESCE(MAX(sortOrder), -1) FROM adhkar").use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        nextOrder = cursor.getInt(0) + 1
+                    }
+                }
+                DefaultAdhkarSeed.v2Additions.forEachIndexed { offset, seed ->
+                    val exists = db.query(
+                        "SELECT 1 FROM adhkar WHERE text = ? LIMIT 1",
+                        arrayOf(seed.first)
+                    ).use { c -> c.moveToFirst() }
+                    if (!exists) {
+                        val values = ContentValues().apply {
+                            put("text", seed.first)
+                            put("targetCount", seed.second)
+                            put("currentCount", 0)
+                            put("totalCount", 0L)
+                            put("sortOrder", nextOrder + offset)
+                            put("isDefault", 1)
+                            put("createdAt", now + offset)
+                        }
+                        db.insert("adhkar", SQLiteDatabase.CONFLICT_IGNORE, values)
+                    }
+                }
+            }
+        }
+
         private fun buildDatabase(context: Context): AppDatabase {
             return Room.databaseBuilder(
                 context,
                 AppDatabase::class.java,
                 "sebhaty.db"
             )
+                .addMigrations(MIGRATION_1_2)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)
@@ -87,6 +119,10 @@ object DefaultAdhkarSeed {
         "اللَّهُمَّ إِنَّكَ عَفُوٌّ تُحِبُّ الْعَفْوَ فَاعْفُ عَنِّي" to 33,
         "يَا حَيُّ يَا قَيُّومُ بِرَحْمَتِكَ أَسْتَغِيثُ" to 33,
         "رَضِيتُ بِاللَّهِ رَبًّا، وَبِالْإِسْلَامِ دِينًا، وَبِمُحَمَّدٍ ﷺ نَبِيًّا" to 3,
-        "بِسْمِ اللَّهِ الَّذِي لَا يَضُرُّ مَعَ اسْمِهِ شَيْءٌ فِي الْأَرْضِ وَلَا فِي السَّمَاءِ وَهُوَ السَّمِيعُ الْعَلِيمُ" to 3
+        "بِسْمِ اللَّهِ الَّذِي لَا يَضُرُّ مَعَ اسْمِهِ شَيْءٌ فِي الْأَرْضِ وَلَا فِي السَّمَاءِ وَهُوَ السَّمِيعُ الْعَلِيمُ" to 3,
+        "أستغفِرُ اللهَ العظيم الذي لا إله إلا هو الحَيَّ القيومَ وأتوبُ إليه" to 100,
+        "اللَّهُمَّ صَلِّ عَلَى مُحَمَّدٍ وَعَلَى آلِ مُحَمَّدٍ، كَمَا صَلَّيْتَ عَلَى إِبْرَاهِيمَ وَعَلَى آلِ إِبْرَاهِيمَ، إِنَّكَ حَمِيدٌ مَجِيدٌ. اللَّهُمَّ بَارِكْ عَلَى مُحَمَّدٍ وَعَلَى آلِ مُحَمَّدٍ، كَمَا بَارَكْتَ عَلَى إِبْرَاهِيمَ وَعَلَى آلِ إِبْرَاهِيمَ، إِنَّكَ حَمِيدٌ مَجِيدٌ" to 100
     )
+
+    val v2Additions: List<Pair<String, Int>> = items.takeLast(2)
 }

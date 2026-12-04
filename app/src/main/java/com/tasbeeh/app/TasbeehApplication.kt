@@ -1,6 +1,7 @@
 package com.tasbeeh.app
 
 import android.app.Application
+import com.tasbeeh.app.data.backup.AutoBackupManager
 import com.tasbeeh.app.data.local.AppDatabase
 import com.tasbeeh.app.data.preferences.SettingsDataStore
 import com.tasbeeh.app.data.repository.TasbeehRepository
@@ -10,7 +11,10 @@ class TasbeehApplication : Application() {
 
     val database: AppDatabase by lazy { AppDatabase.getInstance(this) }
     val settingsStore: SettingsDataStore by lazy { SettingsDataStore(this) }
-    val repository: TasbeehRepository by lazy { TasbeehRepository(database, settingsStore) }
+    val autoBackupManager: AutoBackupManager by lazy { AutoBackupManager(this) }
+    val repository: TasbeehRepository by lazy {
+        TasbeehRepository(database, settingsStore, autoBackupManager)
+    }
 
     override fun onCreate() {
         super.onCreate()

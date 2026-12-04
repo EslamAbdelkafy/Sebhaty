@@ -58,10 +58,15 @@ class AlarmReceiver : BroadcastReceiver() {
                         SmartMorningService.stopIfRunning(context)
                         if (settings.morningEnabled && settings.lastMorningTriggeredDate != todayStr) {
                             val body = "حان وقت أذكار الصباح\n${dailyVerse(today)}"
+                            val morningChannelId = if (settings.morningSoundType == ReminderSoundType.CUSTOM) {
+                                NotificationChannels.CHANNEL_MORNING_CUSTOM
+                            } else {
+                                settings.morningSoundType.channelId
+                            }
                             showNotification(
                                 context = context,
                                 notificationId = NOTIF_ID_MORNING,
-                                channelId = settings.morningSoundType.channelId,
+                                channelId = morningChannelId,
                                 bodyText = body
                             )
                             app.settingsStore.setLastMorningTriggeredDate(todayStr)
@@ -82,10 +87,15 @@ class AlarmReceiver : BroadcastReceiver() {
                             )
                             val maghribStr = MainViewModel.formatArabicTime(maghrib)
                             val body = "المغرب $maghribStr، حان وقت أذكار المساء\n${dailyVerse(today)}"
+                            val eveningChannelId = if (settings.eveningSoundType == ReminderSoundType.CUSTOM) {
+                                NotificationChannels.CHANNEL_EVENING_CUSTOM
+                            } else {
+                                settings.eveningSoundType.channelId
+                            }
                             showNotification(
                                 context = context,
                                 notificationId = NOTIF_ID_EVENING,
-                                channelId = settings.eveningSoundType.channelId,
+                                channelId = eveningChannelId,
                                 bodyText = body
                             )
                         }

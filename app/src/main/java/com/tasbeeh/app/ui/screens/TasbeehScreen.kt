@@ -10,27 +10,47 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -46,6 +66,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tasbeeh.app.ui.viewmodel.MainViewModel
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TasbeehScreen(
     viewModel: MainViewModel,
@@ -87,6 +109,9 @@ fun TasbeehScreen(
     )
 
     var showResetConfirm by remember { mutableStateOf(false) }
+    var showQuickSettings by remember { mutableStateOf(false) }
+    var showTargetDialog by remember { mutableStateOf(false) }
+
     val density = LocalDensity.current
     val edgeGuardPx = with(density) { 24.dp.toPx() }
 
@@ -99,67 +124,182 @@ fun TasbeehScreen(
         label = "ringProgress"
     )
 
-    Column(
-        modifier = Modifier
+    val containerModifier = if (settings.tasbeehFullscreen) {
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    } else {
+        Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .padding(horizontal = 16.dp, vertical = 12.dp)
-    ) {
-        // الكارت العلوي: يكمل العدّ أو يفتح اختيار الأذكار
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onOpenAdhkarPicker() },
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+    }
+
+    Column(modifier = containerModifier) {
+        if (settings.tasbeehFullscreen) {
+            // شريط علوي مختصر في وضع ملء الشاشة
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onOpenAdhkarPicker() },
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            text = "اليوم: ${streakSummary.todayTotal} • السلسلة: ${streakSummary.currentStreak} 🔥",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
+                    Text(
+                        text = activeDhikr?.text ?: "سُبْحَانَ اللَّهِ",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.size(6.dp))
+                Surface(
+                    modifier = Modifier.clickable { showTargetDialog = true },
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer
+                ) {
                     Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "تغيير الذكر",
+                            text = "الهدف: $target",
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "تعديل الهدف",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                IconButton(onClick = { showQuickSettings = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = "إعدادات التسبيح"
+                    )
+                }
+                IconButton(onClick = { viewModel.setTasbeehFullscreen(false) }) {
+                    Icon(
+                        imageVector = Icons.Rounded.FullscreenExit,
+                        contentDescription = "إلغاء ملء الشاشة"
+                    )
+                }
+            }
+        } else {
+            // الكارت العلوي: يكمل العدّ أو يفتح اختيار الأذكار + أزرار التحكم السريعة
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = "اليوم: ${streakSummary.todayTotal} • ${streakSummary.currentStreak} 🔥",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                modifier = Modifier.clickable { showTargetDialog = true },
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "الهدف: $target",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "تغيير الهدف",
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { showQuickSettings = true },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = "إعدادات التسبيح",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.setTasbeehFullscreen(true) },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Fullscreen,
+                                    contentDescription = "ملء الشاشة",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenAdhkarPicker() }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = activeDhikr?.text ?: "سُبْحَانَ اللَّهِ",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                         Icon(
                             imageVector = Icons.Rounded.SwapHoriz,
                             contentDescription = "تغيير الذكر",
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
-
-                Text(
-                    text = activeDhikr?.text ?: "سُبْحَانَ اللَّهِ",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         }
 
@@ -188,7 +328,7 @@ fun TasbeehScreen(
 
             Box(
                 modifier = Modifier
-                    .size(270.dp)
+                    .size(if (settings.tasbeehFullscreen) 300.dp else 270.dp)
                     .scale(scale),
                 contentAlignment = Alignment.Center
             ) {
@@ -216,16 +356,23 @@ fun TasbeehScreen(
                 ) {
                     Text(
                         text = count.toString(),
-                        fontSize = 62.sp,
+                        fontSize = if (settings.tasbeehFullscreen) 70.sp else 62.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onBackground
                     )
-                    Text(
-                        text = "$inCycleCount / $target",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Surface(
+                        modifier = Modifier.clickable { showTargetDialog = true },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                    ) {
+                        Text(
+                            text = "$inCycleCount / $target",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
                     if (completedCycles > 0) {
                         Surface(
                             shape = CircleShape,
@@ -242,14 +389,16 @@ fun TasbeehScreen(
                 }
             }
 
-            Text(
-                text = "اضغط في أي مكان للتسبيح",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 14.dp)
-            )
+            if (!settings.tasbeehFullscreen) {
+                Text(
+                    text = "اضغط في أي مكان للتسبيح",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 14.dp)
+                )
+            }
         }
 
         // الشريط السفلي: عدد الجلسة الحالية وزر التصفير
@@ -322,4 +471,191 @@ fun TasbeehScreen(
             }
         )
     }
+
+    if (showTargetDialog) {
+        TargetCountDialog(
+            title = "تغيير هدف التسبيح",
+            initialTarget = target,
+            confirmLabel = "حفظ الهدف",
+            onDismiss = { showTargetDialog = false },
+            onConfirm = { chosenTarget ->
+                viewModel.updateActiveDhikrTarget(chosenTarget)
+                showTargetDialog = false
+            }
+        )
+    }
+
+    if (showQuickSettings) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showQuickSettings = false },
+            sheetState = sheetState
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "إعدادات واجهة التسبيح",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Text(
+                    text = "هدف التسبيح الحالي: $target",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(33, 99, 100, 1000).forEach { preset ->
+                        FilterChip(
+                            selected = target == preset,
+                            onClick = { viewModel.updateActiveDhikrTarget(preset) },
+                            label = { Text("$preset") }
+                        )
+                    }
+                    FilterChip(
+                        selected = target !in listOf(33, 99, 100, 1000),
+                        onClick = {
+                            showQuickSettings = false
+                            showTargetDialog = true
+                        },
+                        label = { Text("عدد مخصص...") }
+                    )
+                }
+
+                HorizontalDivider()
+
+                QuickSettingSwitch(
+                    label = "الاهتزاز مع كل تسبيحة",
+                    checked = settings.hapticOnEveryTap,
+                    onCheckedChange = viewModel::setHapticOnEveryTap
+                )
+                QuickSettingSwitch(
+                    label = "الاهتزاز عند الوصول للعدد المطلوب",
+                    checked = settings.hapticOnTargetReached,
+                    onCheckedChange = viewModel::setHapticOnTargetReached
+                )
+                QuickSettingSwitch(
+                    label = "وضع ملء الشاشة (Full Screen)",
+                    checked = settings.tasbeehFullscreen,
+                    onCheckedChange = viewModel::setTasbeehFullscreen
+                )
+                QuickSettingSwitch(
+                    label = "صوت النقرة عند التسبيح",
+                    checked = settings.soundClickEnabled,
+                    onCheckedChange = viewModel::setSoundClickEnabled
+                )
+                QuickSettingSwitch(
+                    label = "التسبيح بأزرار الصوت",
+                    checked = settings.volumeKeyCountingEnabled,
+                    onCheckedChange = viewModel::setVolumeKeyCounting
+                )
+                QuickSettingSwitch(
+                    label = "حماية الحواف من اللمس العشوائي",
+                    checked = settings.edgeGuardEnabled,
+                    onCheckedChange = viewModel::setEdgeGuardEnabled
+                )
+                QuickSettingSwitch(
+                    label = "إبقاء الشاشة مضاءة أثناء التسبيح",
+                    checked = settings.keepScreenOn,
+                    onCheckedChange = viewModel::setKeepScreenOn
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickSettingSwitch(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TargetCountDialog(
+    title: String,
+    initialTarget: Int,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit
+) {
+    var targetText by remember(initialTarget) { mutableStateOf(initialTarget.toString()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "اختر عددًا جاهزًا أو اكتب الهدف المطلوب:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(3, 7, 10, 33, 99, 100, 1000).forEach { preset ->
+                        FilterChip(
+                            selected = targetText.toIntOrNull() == preset,
+                            onClick = { targetText = preset.toString() },
+                            label = { Text("$preset") }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = targetText,
+                    onValueChange = { value ->
+                        targetText = value.filter { it.isDigit() }
+                    },
+                    label = { Text("الهدف المطلوب") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val parsed = targetText.toIntOrNull()?.coerceIn(1, 100_000) ?: initialTarget.coerceAtLeast(1)
+                    onConfirm(parsed)
+                },
+                enabled = (targetText.toIntOrNull() ?: 0) > 0
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("إلغاء")
+            }
+        }
+    )
 }

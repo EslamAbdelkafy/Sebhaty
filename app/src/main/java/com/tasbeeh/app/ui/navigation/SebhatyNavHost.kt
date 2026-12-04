@@ -1,5 +1,8 @@
 package com.tasbeeh.app.ui.navigation
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -12,9 +15,16 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -47,6 +57,12 @@ private val bottomNavItems = listOf(
     SebhatyRoute.Settings
 )
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 @Composable
 fun SebhatyNavHost(
     viewModel: MainViewModel,
@@ -55,7 +71,30 @@ fun SebhatyNavHost(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
-    val showBottomBar = currentDestination?.route != SebhatyRoute.Onboarding.route
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+
+    val isTasbeehRoute = currentDestination?.route == SebhatyRoute.Tasbeeh.route
+    val isFullscreen = isTasbeehRoute && settings.tasbeehFullscreen
+    val showBottomBar = currentDestination?.route != SebhatyRoute.Onboarding.route && !isFullscreen
+
+    val view = LocalView.current
+    val context = LocalContext.current
+    DisposableEffect(isFullscreen, view) {
+        val window = context.findActivity()?.window
+        val controller = if (window != null) WindowCompat.getInsetsController(window, view) else null
+        if (controller != null) {
+            if (isFullscreen) {
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
 
     val startRoute = if (initialOnboardingCompleted) {
         SebhatyRoute.Tasbeeh.route
@@ -93,7 +132,7 @@ fun SebhatyNavHost(
         NavHost(
             navController = navController,
             startDestination = startRoute,
-            modifier = Modifier.padding(innerPadding)
+            modifier = if (isFullscreen) Modifier else Modifier.padding(innerPadding)
         ) {
             composable(SebhatyRoute.Onboarding.route) {
                 OnboardingScreen(

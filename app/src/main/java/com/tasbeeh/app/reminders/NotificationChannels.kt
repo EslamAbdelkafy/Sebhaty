@@ -9,6 +9,8 @@ import android.net.Uri
 
 object NotificationChannels {
     const val CHANNEL_CUSTOM = "adhkar_custom"
+    const val CHANNEL_MORNING_CUSTOM = "adhkar_morning_custom"
+    const val CHANNEL_EVENING_CUSTOM = "adhkar_evening_custom"
     const val CHANNEL_SYSTEM = "adhkar_system"
     const val CHANNEL_SILENT = "adhkar_silent"
     const val CHANNEL_SMART_FGS = "smart_morning_fgs"
@@ -24,16 +26,19 @@ object NotificationChannels {
 
         val systemSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
 
-        val customRawResId = context.resources.getIdentifier(
-            "adhkar_tone",
-            "raw",
-            context.packageName
-        )
-        val customSoundUri: Uri? = if (customRawResId != 0) {
-            Uri.parse("android.resource://${context.packageName}/$customRawResId")
-        } else {
-            systemSoundUri
+        fun resolveRawSound(vararg rawNames: String): Uri? {
+            for (name in rawNames) {
+                val resId = context.resources.getIdentifier(name, "raw", context.packageName)
+                if (resId != 0) {
+                    return Uri.parse("android.resource://${context.packageName}/$resId")
+                }
+            }
+            return systemSoundUri
         }
+
+        val customSoundUri = resolveRawSound("adhkar_tone")
+        val morningCustomSoundUri = resolveRawSound("adhkar_morning_tone", "adhkar_tone")
+        val eveningCustomSoundUri = resolveRawSound("adhkar_evening_tone", "adhkar_tone")
 
         val customChannel = NotificationChannel(
             CHANNEL_CUSTOM,
@@ -42,6 +47,26 @@ object NotificationChannels {
         ).apply {
             description = "تنبيهات الأذكار بنغمتك الخاصة"
             setSound(customSoundUri, audioAttrs)
+            enableVibration(true)
+        }
+
+        val morningCustomChannel = NotificationChannel(
+            CHANNEL_MORNING_CUSTOM,
+            "أذكار الصباح (نغمتي)",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "تنبيه أذكار الصباح بنغمة أذكار الصباح"
+            setSound(morningCustomSoundUri, audioAttrs)
+            enableVibration(true)
+        }
+
+        val eveningCustomChannel = NotificationChannel(
+            CHANNEL_EVENING_CUSTOM,
+            "أذكار المساء (نغمتي)",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "تنبيه أذكار المساء بنغمة أذكار المساء"
+            setSound(eveningCustomSoundUri, audioAttrs)
             enableVibration(true)
         }
 
@@ -77,7 +102,14 @@ object NotificationChannels {
         }
 
         manager.createNotificationChannels(
-            listOf(customChannel, systemChannel, silentChannel, smartFgsChannel)
+            listOf(
+                customChannel,
+                morningCustomChannel,
+                eveningCustomChannel,
+                systemChannel,
+                silentChannel,
+                smartFgsChannel
+            )
         )
     }
 }

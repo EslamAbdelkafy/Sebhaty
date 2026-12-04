@@ -18,11 +18,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.TableChart
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -31,10 +35,13 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -112,6 +119,19 @@ fun StatsScreen(viewModel: MainViewModel) {
                     if (result.isSuccess) "تمت استعادة النسخة الاحتياطية بنجاح"
                     else "ملف النسخ الاحتياطي غير صالح"
                 )
+            }
+        }
+    }
+
+    var showAutoRestoreConfirm by remember { mutableStateOf(false) }
+
+    val autoBackupFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.setAutoBackupFolderUri(uri)
+            scope.launch {
+                snackbarHostState.showSnackbar("تم ربط مجلد النسخ التلقائي وحفظ نسخة واحدة محدثة")
             }
         }
     }
@@ -260,8 +280,57 @@ fun StatsScreen(viewModel: MainViewModel) {
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "النسخ الاحتياطي والتصدير",
+                            text = "النسخة الاحتياطية التلقائية (نسخة واحدة)",
                             style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (settings.lastAutoBackupAt > 0L) {
+                                "آخر تحديث تلقائي: ${sessionTimeFormatter.format(Instant.ofEpochMilli(settings.lastAutoBackupAt))}"
+                            } else {
+                                "تُحفظ تلقائيًا عند أي تغيير أو تسبيح مع حذف النسخ القديمة."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = if (settings.autoBackupTreeUri.isNotBlank()) {
+                                "✓ مرتبطة بمجلد على الهاتف (تبقى حتى بعد حذف التطبيق)"
+                            } else {
+                                "تُحفظ حاليًا داخل التطبيق — يمكنك اختيار مجلد على الهاتف لتبقى بعد الحذف."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { autoBackupFolderLauncher.launch(null) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null)
+                                Spacer(modifier = Modifier.padding(2.dp))
+                                Text("مجلد الحفظ")
+                            }
+                            OutlinedButton(
+                                onClick = { showAutoRestoreConfirm = true },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Rounded.Backup, contentDescription = null)
+                                Spacer(modifier = Modifier.padding(2.dp))
+                                Text("استعادة التلقائية")
+                            }
+                        }
+
+                        HorizontalDivider()
+
+                        Text(
+                            text = "التصدير والنسخ اليدوي",
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
                         Row(
@@ -378,6 +447,37 @@ fun StatsScreen(viewModel: MainViewModel) {
                 }
             }
         }
+    }
+
+    if (showAutoRestoreConfirm) {
+        AlertDialog(
+            onDismissRequest = { showAutoRestoreConfirm = false },
+            title = { Text("استعادة النسخة التلقائية") },
+            text = {
+                Text("سيتم استعادة جميع الأذكار والجلسات والإحصائيات والإعدادات من آخر نسخة تلقائية محفوظة.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showAutoRestoreConfirm = false
+                        scope.launch {
+                            val result = viewModel.restoreFromAutoBackup()
+                            snackbarHostState.showSnackbar(
+                                if (result.isSuccess) "تمت استعادة النسخة التلقائية بنجاح"
+                                else "لا توجد نسخة تلقائية محفوظة بعد"
+                            )
+                        }
+                    }
+                ) {
+                    Text("استعادة")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAutoRestoreConfirm = false }) {
+                    Text("إلغاء")
+                }
+            }
+        )
     }
 }
 

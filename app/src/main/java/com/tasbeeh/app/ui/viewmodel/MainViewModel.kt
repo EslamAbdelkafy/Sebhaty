@@ -1,8 +1,10 @@
 package com.tasbeeh.app.ui.viewmodel
 
 import android.content.Context
+import android.content.Intent
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.net.Uri
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -201,6 +203,7 @@ class MainViewModel(
         debouncedFlushJob?.cancel()
         viewModelScope.launch(Dispatchers.IO) {
             flushPendingLocked()
+            repository.performAutoBackupNow()
         }
     }
 
@@ -233,8 +236,45 @@ class MainViewModel(
         // but keep safety launch on IO.
     }
 
+    fun selectDhikrWithTarget(dhikr: DhikrEntity, newTarget: Int) {
+        val safeTarget = newTarget.coerceIn(1, 100_000)
+        val previous = activeDhikr.value
+        val capturedSessionCount = _sessionCount.value
+        val capturedStart = _sessionStartedAt.value
+
+        viewModelScope.launch {
+            flushPendingLocked()
+            if (previous != null && previous.id == dhikr.id) {
+                repository.updateDhikr(dhikr.copy(targetCount = safeTarget))
+                return@launch
+            }
+            if (previous != null && capturedSessionCount > 0) {
+                repository.saveSessionIfNonZero(
+                    dhikrId = previous.id,
+                    dhikrText = previous.text,
+                    count = capturedSessionCount,
+                    startedAt = capturedStart
+                )
+            }
+            _sessionCount.value = 0
+            _sessionStartedAt.value = 0L
+            repository.updateDhikr(dhikr.copy(targetCount = safeTarget, currentCount = 0))
+            repository.setActiveDhikrId(dhikr.id)
+        }
+    }
+
+    fun updateActiveDhikrTarget(newTarget: Int) {
+        val active = activeDhikr.value ?: return
+        val safeTarget = newTarget.coerceIn(1, 100_000)
+        viewModelScope.launch {
+            repository.updateDhikr(active.copy(targetCount = safeTarget))
+        }
+    }
+
     private fun triggerFeedback(prefs: AppSettings, isMilestone: Boolean) {
-        if (prefs.hapticEnabled) {
+        val shouldVibrateOnMilestone = isMilestone && prefs.hapticOnTargetReached
+        val shouldVibrateOnTap = prefs.hapticOnEveryTap
+        if (shouldVibrateOnMilestone || shouldVibrateOnTap) {
             runCatching {
                 val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     val vm = app.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
@@ -243,9 +283,17 @@ class MainViewModel(
                     @Suppress("DEPRECATION")
                     app.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
                 }
-                val duration = if (isMilestone) 70L else 18L
-                val amplitude = if (isMilestone) 220 else 90
-                vibrator?.vibrate(VibrationEffect.createOneShot(duration, amplitude))
+                if (shouldVibrateOnMilestone) {
+                    vibrator?.vibrate(
+                        VibrationEffect.createWaveform(
+                            longArrayOf(0L, 55L, 55L, 85L),
+                            intArrayOf(0, 220, 0, 255),
+                            -1
+                        )
+                    )
+                } else {
+                    vibrator?.vibrate(VibrationEffect.createOneShot(18L, 90))
+                }
             }
         }
         if (prefs.soundClickEnabled) {
@@ -333,7 +381,28 @@ class MainViewModel(
     }
 
     fun setThemeMode(mode: ThemeMode) = updateSettingsAndReschedule { it.copy(themeMode = mode) }
-    fun setHapticEnabled(enabled: Boolean) = updateSettingsAndReschedule { it.copy(hapticEnabled = enabled) }
+    fun setHapticEnabled(enabled: Boolean) = updateSettingsAndReschedule {
+        it.copy(
+            hapticEnabled = enabled,
+            hapticOnEveryTap = enabled,
+            hapticOnTargetReached = enabled
+        )
+    }
+    fun setHapticOnEveryTap(enabled: Boolean) = updateSettingsAndReschedule {
+        it.copy(
+            hapticOnEveryTap = enabled,
+            hapticEnabled = enabled || it.hapticOnTargetReached
+        )
+    }
+    fun setHapticOnTargetReached(enabled: Boolean) = updateSettingsAndReschedule {
+        it.copy(
+            hapticOnTargetReached = enabled,
+            hapticEnabled = it.hapticOnEveryTap || enabled
+        )
+    }
+    fun setTasbeehFullscreen(enabled: Boolean) = updateSettingsAndReschedule {
+        it.copy(tasbeehFullscreen = enabled)
+    }
     fun setSoundClickEnabled(enabled: Boolean) = updateSettingsAndReschedule { it.copy(soundClickEnabled = enabled) }
     fun setVolumeKeyCounting(enabled: Boolean) = updateSettingsAndReschedule { it.copy(volumeKeyCountingEnabled = enabled) }
     fun setEdgeGuardEnabled(enabled: Boolean) = updateSettingsAndReschedule { it.copy(edgeGuardEnabled = enabled) }
@@ -425,6 +494,39 @@ class MainViewModel(
             ReminderScheduler.rescheduleAll(app, updated)
         }
         return result
+    }
+
+    suspend fun triggerAutoBackupNow(): Boolean {
+        flushPendingLocked()
+        return repository.performAutoBackupNow()
+    }
+
+    suspend fun restoreFromAutoBackup(): Result<Unit> {
+        val result = repository.restoreFromAutoBackup()
+        if (result.isSuccess) {
+            _pendingDelta.value = 0
+            _sessionCount.value = 0
+            _sessionStartedAt.value = 0L
+            val updated = repository.getSettingsSync()
+            ReminderScheduler.rescheduleAll(app, updated)
+        }
+        return result
+    }
+
+    fun setAutoBackupFolderUri(uri: Uri?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (uri == null) {
+                repository.setAutoBackupTreeUri("")
+                return@launch
+            }
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching {
+                app.contentResolver.takePersistableUriPermission(uri, flags)
+            }
+            flushPendingLocked()
+            repository.setAutoBackupTreeUri(uri.toString())
+        }
     }
 
     companion object {
