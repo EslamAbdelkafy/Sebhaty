@@ -1,11 +1,43 @@
-<div align="center">
+# سبحتي (Sebhaty)
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+تطبيق أندرويد Native (Kotlin + Jetpack Compose) للسبحة الإلكترونية والأذكار، بواجهة عربية RTL بالكامل، ويعمل أوفلاين تمامًا بدون إنترنت.
 
-  <h1>Built with AI Studio</h2>
+## المميزات
+- 18 ذكرًا افتراضيًا بالتشكيل الكامل مع إمكانية الإضافة والتعديل والحذف والترتيب.
+- لوحة تسبيح بوضع ملء الشاشة مع استجابة فورية عند اللمس (`finger down`) وحماية من لمسات الحواف.
+- حفظ تلقائي فوري في الذاكرة وكتابة آمنة على القرص حتى لا يضيع أي عدد.
+- إحصائيات يومية وسجل الجلسات، رسم بياني لآخر 7 أيام، مواظبة (Streak) مع يوم إجازة أسبوعي، وشارات الإنجاز.
+- تصدير CSV ونسخ احتياطي واستعادة بصيغة JSON.
+- تذكيرات أذكار الصباح (ذكي عند أول فتح قفل أو ثابت)، أذكار المساء (حساب الغروب بدون إنترنت بخوارزمية NOAA)، وتذكير المواظبة.
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+---
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## خطوات الرفع على GitHub وبناء الـ APK
 
-</div>
+1. أنشئ مستودعًا (Repository) جديدًا على GitHub (ليكن الفرع الرئيسي `main`).
+2. ارفع جميع ملفات ومجلدات المشروع إلى المستودع مع الحفاظ على المسارات كما هي، وخاصة مجلد:
+   `.github/workflows/build-apk.yml`
+   يمكنك الرفع عبر Git بالأوامر التالية:
+   ```bash
+   git init
+   git add .
+   git commit -m "Initial commit: Sebhaty Android app"
+   git branch -M main
+   git remote add origin https://github.com/<USERNAME>/<REPO_NAME>.git
+   git push -u origin main
+   ```
+3. بعد الرفع، افتح تبويب **Actions** في صفحة المستودع على GitHub.
+4. اختر آخر تشغيل لـ **Build Android APK** وانتظر حتى يكتمل باللون الأخضر.
+5. انزل إلى قسم **Artifacts** واضغط على **Sebhaty-Debug-APK** لتحميل الملف المضغوط.
+6. فك الضغط عن الملف المحمّل لتجد ملف `app-debug.apk`، ثم ثبّته على هاتفك الأندرويد.
+
+---
+
+## إضافة نغمة تذكير مخصصة (اختياري)
+
+التطبيق يعمل ويبني بنجاح مباشرة بدون ملف النغمة المخصصة (ويستخدم نغمة النظام كبديل تلقائي).
+إذا أردت إضافة نغمتك القصيرة لتظهر عند اختيار «نغمتي»:
+1. جهّز ملفًا صوتيًا قصيرًا باسم `adhkar_tone.mp3`.
+2. ضعه في المسار التالي داخل المشروع:
+   `app/src/main/res/raw/adhkar_tone.mp3`
+3. احفظ التعديل واعمل `commit` ثم `push` على فرع `main` ليقوم GitHub Actions بإعادة بناء الـ APK متضمنًا النغمة الجديدة.

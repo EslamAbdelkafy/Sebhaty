@@ -1,0 +1,158 @@
+package com.tasbeeh.app.reminders
+
+import android.app.ForegroundServiceStartNotAllowedException
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import com.tasbeeh.app.MainActivity
+import com.tasbeeh.app.R
+import com.tasbeeh.app.TasbeehApplication
+import com.tasbeeh.app.data.preferences.MorningMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+
+class SmartMorningService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var unlockReceiver: BroadcastReceiver? = null
+    private var receiverRegistered = false
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        NotificationChannels.createChannels(this)
+
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            901,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(this, NotificationChannels.CHANNEL_SMART_FGS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("سبحتي")
+            .setContentText("في انتظار بداية يومك")
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(openAppIntent)
+            .build()
+
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(this, FGS_NOTIFICATION_ID, notification, fgsType)
+        registerUnlockReceiver()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        return START_STICKY
+    }
+
+    private fun registerUnlockReceiver() {
+        if (receiverRegistered) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == Intent.ACTION_USER_PRESENT) {
+                    handleUserUnlocked()
+                }
+            }
+        }
+        val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(receiver, filter)
+        }
+        unlockReceiver = receiver
+        receiverRegistered = true
+    }
+
+    private fun handleUserUnlocked() {
+        val pendingResult = goAsyncIfPossible()
+        serviceScope.launch {
+            try {
+                val app = applicationContext as TasbeehApplication
+                val settings = app.settingsStore.getSettingsSync()
+                val todayStr = LocalDate.now().toString()
+
+                if (settings.morningEnabled &&
+                    settings.morningMode == MorningMode.SMART &&
+                    settings.lastMorningTriggeredDate != todayStr &&
+                    settings.smartMorningScheduledTriggerAt <= System.currentTimeMillis()
+                ) {
+                    val triggerAt = ReminderScheduler.scheduleSmartMorningDelay(
+                        applicationContext,
+                        settings.morningSmartDelayMinutes
+                    )
+                    app.settingsStore.setSmartMorningScheduledAt(triggerAt)
+                }
+            } finally {
+                pendingResult?.finish()
+                stopSelf()
+            }
+        }
+    }
+
+    private fun goAsyncIfPossible(): BroadcastReceiver.PendingResult? = null
+
+    override fun onDestroy() {
+        if (receiverRegistered && unlockReceiver != null) {
+            runCatching { unregisterReceiver(unlockReceiver) }
+            receiverRegistered = false
+            unlockReceiver = null
+        }
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val FGS_NOTIFICATION_ID = 4001
+
+        fun startSafe(context: Context): Boolean {
+            return try {
+                val intent = Intent(context, SmartMorningService::class.java)
+                context.startForegroundService(intent)
+                true
+            } catch (e: Exception) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    e is ForegroundServiceStartNotAllowedException
+                ) {
+                    fallbackToFixedMode(context)
+                }
+                false
+            }
+        }
+
+        fun stopIfRunning(context: Context) {
+            runCatching {
+                context.stopService(Intent(context, SmartMorningService::class.java))
+            }
+        }
+
+        private fun fallbackToFixedMode(context: Context) {
+            val app = context.applicationContext as? TasbeehApplication ?: return
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                app.settingsStore.setMorningMode(MorningMode.FIXED)
+                val updated = app.settingsStore.getSettingsSync()
+                ReminderScheduler.scheduleMorning(context.applicationContext, updated)
+            }
+        }
+    }
+}
