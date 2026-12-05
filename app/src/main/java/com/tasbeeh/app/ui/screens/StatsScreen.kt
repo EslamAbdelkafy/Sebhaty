@@ -37,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.tasbeeh.app.data.backup.AutoBackupInfo
 import com.tasbeeh.app.data.local.DailyStatEntity
 import com.tasbeeh.app.domain.StreakAndBadges
 import com.tasbeeh.app.ui.viewmodel.MainViewModel
@@ -124,6 +126,13 @@ fun StatsScreen(viewModel: MainViewModel) {
     }
 
     var showAutoRestoreConfirm by remember { mutableStateOf(false) }
+    var autoBackupInfo by remember { mutableStateOf(AutoBackupInfo()) }
+
+    LaunchedEffect(settings.lastAutoBackupAt, settings.autoBackupTreeUri, showAutoRestoreConfirm) {
+        autoBackupInfo = withContext(Dispatchers.IO) {
+            viewModel.getAutoBackupInfo()
+        }
+    }
 
     val autoBackupFolderLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -131,7 +140,7 @@ fun StatsScreen(viewModel: MainViewModel) {
         if (uri != null) {
             viewModel.setAutoBackupFolderUri(uri)
             scope.launch {
-                snackbarHostState.showSnackbar("تم ربط مجلد النسخ التلقائي وحفظ نسخة واحدة محدثة")
+                snackbarHostState.showSnackbar("تم ربط مجلد النسخ التلقائي وتفعيل الاحتفاظ بآخر نسختين")
             }
         }
     }
@@ -280,7 +289,7 @@ fun StatsScreen(viewModel: MainViewModel) {
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "النسخة الاحتياطية التلقائية (نسخة واحدة)",
+                            text = "النسخ الاحتياطي التلقائي (آخر نسختين)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -288,7 +297,7 @@ fun StatsScreen(viewModel: MainViewModel) {
                             text = if (settings.lastAutoBackupAt > 0L) {
                                 "آخر تحديث تلقائي: ${sessionTimeFormatter.format(Instant.ofEpochMilli(settings.lastAutoBackupAt))}"
                             } else {
-                                "تُحفظ تلقائيًا عند أي تغيير أو تسبيح مع حذف النسخ القديمة."
+                                "يحتفظ تلقائيًا بآخر نسختين (الأحدث والسابقة) عند أي تغيير أو تسبيح ويحذف الأقدم."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -450,26 +459,71 @@ fun StatsScreen(viewModel: MainViewModel) {
     }
 
     if (showAutoRestoreConfirm) {
+        val latestLabel = if (autoBackupInfo.latestTimestamp > 0L) {
+            sessionTimeFormatter.format(Instant.ofEpochMilli(autoBackupInfo.latestTimestamp))
+        } else "متوفرة"
+        val prevLabel = if (autoBackupInfo.previousTimestamp > 0L) {
+            sessionTimeFormatter.format(Instant.ofEpochMilli(autoBackupInfo.previousTimestamp))
+        } else "متوفرة"
+
         AlertDialog(
             onDismissRequest = { showAutoRestoreConfirm = false },
             title = { Text("استعادة النسخة التلقائية") },
             text = {
-                Text("سيتم استعادة جميع الأذكار والجلسات والإحصائيات والإعدادات من آخر نسخة تلقائية محفوظة.")
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (autoBackupInfo.hasPrevious) {
+                            "يوجد نسختان محفوظتان تلقائيًا. اختر النسخة التي تريد استعادتها:"
+                        } else {
+                            "سيتم استعادة جميع الأذكار والجلسات والإحصائيات والإعدادات من آخر نسخة تلقائية محفوظة."
+                        }
+                    )
+                    if (autoBackupInfo.hasLatest) {
+                        Text(
+                            text = "• الأحدث: $latestLabel",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (autoBackupInfo.hasPrevious) {
+                        Text(
+                            text = "• السابقة: $prevLabel",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                showAutoRestoreConfirm = false
+                                scope.launch {
+                                    val result = viewModel.restoreFromAutoBackup(usePrevious = true)
+                                    snackbarHostState.showSnackbar(
+                                        if (result.isSuccess) "تمت استعادة النسخة السابقة بنجاح"
+                                        else "تعذر قراءة النسخة السابقة"
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("استعادة النسخة السابقة")
+                        }
+                    }
+                }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         showAutoRestoreConfirm = false
                         scope.launch {
-                            val result = viewModel.restoreFromAutoBackup()
+                            val result = viewModel.restoreFromAutoBackup(usePrevious = false)
                             snackbarHostState.showSnackbar(
-                                if (result.isSuccess) "تمت استعادة النسخة التلقائية بنجاح"
+                                if (result.isSuccess) "تمت استعادة النسخة الأحدث بنجاح"
                                 else "لا توجد نسخة تلقائية محفوظة بعد"
                             )
                         }
                     }
                 ) {
-                    Text("استعادة")
+                    Text(if (autoBackupInfo.hasPrevious) "استعادة الأحدث" else "استعادة")
                 }
             },
             dismissButton = {

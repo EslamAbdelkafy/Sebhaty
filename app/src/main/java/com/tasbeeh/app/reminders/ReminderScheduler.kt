@@ -196,11 +196,7 @@ object ReminderScheduler {
             now.isBefore(endToday)
         ) {
             SmartMorningService.startSafe(context)
-            setExactOrIdle(
-                context,
-                endToday.atZone(zone).toInstant().toEpochMilli(),
-                alarmPendingIntent(context, ACTION_MORNING_BACKUP, REQ_MORNING_BACKUP)
-            )
+            scheduleSmartMorningBackup(context, settings)
         } else {
             if (!isEveningSmartWindowWaiting(settings)) {
                 SmartMorningService.stopIfRunning(context)
@@ -235,15 +231,22 @@ object ReminderScheduler {
         val now = LocalDateTime.now(zone)
         val today = now.toLocalDate()
         val (startTime, endTime) = getMorningWindow(today, settings, zone)
+        val startToday = LocalDateTime.of(today, startTime)
         val endToday = if (endTime.isAfter(startTime)) {
             LocalDateTime.of(today, endTime)
         } else {
             LocalDateTime.of(today.plusDays(1), endTime)
         }
-        if (endToday.isAfter(now)) {
+        val fifteenMinBefore = endToday.minusMinutes(15L)
+        val backupTime = when {
+            fifteenMinBefore.isAfter(now) && !fifteenMinBefore.isBefore(startToday) -> fifteenMinBefore
+            endToday.isAfter(now) -> endToday
+            else -> null
+        }
+        if (backupTime != null) {
             setExactOrIdle(
                 context,
-                endToday.atZone(zone).toInstant().toEpochMilli(),
+                backupTime.atZone(zone).toInstant().toEpochMilli(),
                 alarmPendingIntent(context, ACTION_MORNING_BACKUP, REQ_MORNING_BACKUP)
             )
         }

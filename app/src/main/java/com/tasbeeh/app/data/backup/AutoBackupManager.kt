@@ -3,7 +3,15 @@ package com.tasbeeh.app.data.backup
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import org.json.JSONObject
 import java.io.File
+
+data class AutoBackupInfo(
+    val hasLatest: Boolean = false,
+    val latestTimestamp: Long = 0L,
+    val hasPrevious: Boolean = false,
+    val previousTimestamp: Long = 0L
+)
 
 class AutoBackupManager(private val context: Context) {
 
@@ -13,37 +21,86 @@ class AutoBackupManager(private val context: Context) {
         }
 
     fun hasInternalBackup(): Boolean {
-        val file = File(internalDir, BACKUP_FILE_NAME)
-        return file.exists() && file.length() > 0L
+        val latest = File(internalDir, BACKUP_FILE_NAME)
+        val prev = File(internalDir, PREV_BACKUP_FILE_NAME)
+        return (latest.exists() && latest.length() > 0L) ||
+            (prev.exists() && prev.length() > 0L)
     }
 
-    fun saveSingleAutoBackup(jsonContent: String, treeUriString: String): Boolean {
+    fun saveRollingAutoBackup(jsonContent: String, treeUriString: String): Boolean {
         val bytes = jsonContent.toByteArray(Charsets.UTF_8)
-        val internalSaved = writeInternalSingleBackup(bytes)
+        val internalSaved = writeInternalRollingBackup(bytes)
         if (treeUriString.isNotBlank()) {
-            runCatching { writeSafSingleBackup(Uri.parse(treeUriString), bytes) }
+            runCatching { writeSafRollingBackup(Uri.parse(treeUriString), bytes) }
         }
         return internalSaved
     }
 
     fun readLatestAutoBackup(treeUriString: String): String? {
-        val internalFile = File(internalDir, BACKUP_FILE_NAME)
-        if (internalFile.exists() && internalFile.length() > 0L) {
-            val text = runCatching { internalFile.readText(Charsets.UTF_8) }.getOrNull()
-            if (!text.isNullOrBlank()) return text
-        }
-        if (treeUriString.isNotBlank()) {
-            val safText = runCatching { readSafBackup(Uri.parse(treeUriString)) }.getOrNull()
-            if (!safText.isNullOrBlank()) return safText
-        }
-        return null
+        return readInternalText(BACKUP_FILE_NAME)
+            ?: readSafTextIfConfigured(treeUriString, BACKUP_FILE_NAME)
+            ?: readInternalText(PREV_BACKUP_FILE_NAME)
+            ?: readSafTextIfConfigured(treeUriString, PREV_BACKUP_FILE_NAME)
     }
 
-    private fun writeInternalSingleBackup(bytes: ByteArray): Boolean {
+    fun readPreviousAutoBackup(treeUriString: String): String? {
+        return readInternalText(PREV_BACKUP_FILE_NAME)
+            ?: readSafTextIfConfigured(treeUriString, PREV_BACKUP_FILE_NAME)
+    }
+
+    fun getAutoBackupInfo(treeUriString: String): AutoBackupInfo {
+        val latestFile = File(internalDir, BACKUP_FILE_NAME)
+        val latestText = readInternalText(BACKUP_FILE_NAME)
+            ?: readSafTextIfConfigured(treeUriString, BACKUP_FILE_NAME)
+        val prevFile = File(internalDir, PREV_BACKUP_FILE_NAME)
+        val prevText = readInternalText(PREV_BACKUP_FILE_NAME)
+            ?: readSafTextIfConfigured(treeUriString, PREV_BACKUP_FILE_NAME)
+
+        val hasLatest = !latestText.isNullOrBlank()
+        val hasPrevious = !prevText.isNullOrBlank()
+
+        val latestTs = if (hasLatest) {
+            extractTimestamp(latestText, latestFile)
+        } else 0L
+
+        val prevTs = if (hasPrevious) {
+            extractTimestamp(prevText, prevFile)
+        } else 0L
+
+        return AutoBackupInfo(
+            hasLatest = hasLatest,
+            latestTimestamp = latestTs,
+            hasPrevious = hasPrevious,
+            previousTimestamp = prevTs
+        )
+    }
+
+    private fun extractTimestamp(jsonText: String?, fallbackFile: File): Long {
+        val fromJson = if (!jsonText.isNullOrBlank()) {
+            runCatching { JSONObject(jsonText).optLong("exportedAt", 0L) }.getOrDefault(0L)
+        } else 0L
+        return if (fromJson > 0L) fromJson else if (fallbackFile.exists()) fallbackFile.lastModified() else 0L
+    }
+
+    private fun readInternalText(fileName: String): String? {
+        val file = File(internalDir, fileName)
+        if (!file.exists() || file.length() <= 0L) return null
+        return runCatching { file.readText(Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    private fun readSafTextIfConfigured(treeUriString: String, fileName: String): String? {
+        if (treeUriString.isBlank()) return null
+        return runCatching { readSafBackup(Uri.parse(treeUriString), fileName) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    private fun writeInternalRollingBackup(bytes: ByteArray): Boolean {
         return runCatching {
             val dir = internalDir
             val tmpFile = File(dir, TMP_FILE_NAME)
-            val targetFile = File(dir, BACKUP_FILE_NAME)
+            val latestFile = File(dir, BACKUP_FILE_NAME)
+            val prevFile = File(dir, PREV_BACKUP_FILE_NAME)
 
             tmpFile.outputStream().use { out ->
                 out.write(bytes)
@@ -51,17 +108,26 @@ class AutoBackupManager(private val context: Context) {
                 out.fd.sync()
             }
 
-            if (targetFile.exists()) {
-                targetFile.delete()
+            if (latestFile.exists() && latestFile.length() > 0L) {
+                if (prevFile.exists()) {
+                    prevFile.delete()
+                }
+                if (!latestFile.renameTo(prevFile)) {
+                    runCatching {
+                        prevFile.writeBytes(latestFile.readBytes())
+                    }
+                    latestFile.delete()
+                }
             }
-            if (!tmpFile.renameTo(targetFile)) {
-                targetFile.writeBytes(bytes)
+
+            if (!tmpFile.renameTo(latestFile)) {
+                latestFile.writeBytes(bytes)
                 tmpFile.delete()
             }
 
-            // حذف أي نسخ قديمة أو ملفات مؤقتة بحيث تبقى نسخة واحدة فقط
+            // الاحتفاظ بآخر نسختين فقط وحذف أي ملفات أقدم أو مؤقتة
             dir.listFiles()?.forEach { file ->
-                if (file.name != BACKUP_FILE_NAME) {
+                if (file.name != BACKUP_FILE_NAME && file.name != PREV_BACKUP_FILE_NAME) {
                     file.delete()
                 }
             }
@@ -69,7 +135,7 @@ class AutoBackupManager(private val context: Context) {
         }.getOrDefault(false)
     }
 
-    private fun writeSafSingleBackup(treeUri: Uri, bytes: ByteArray) {
+    private fun writeSafRollingBackup(treeUri: Uri, bytes: ByteArray) {
         val resolver = context.contentResolver
         val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
         val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
@@ -97,9 +163,39 @@ class AutoBackupManager(private val context: Context) {
             }
         }
 
-        val canonical = existingBackups.firstOrNull { it.second == BACKUP_FILE_NAME }
-        val targetDocUri: Uri? = if (canonical != null) {
-            DocumentsContract.buildDocumentUriUsingTree(treeUri, canonical.first)
+        val canonicalLatest = existingBackups.firstOrNull { it.second == BACKUP_FILE_NAME }
+        val canonicalPrev = existingBackups.firstOrNull { it.second == PREV_BACKUP_FILE_NAME }
+
+        var keptPrevDocId: String? = canonicalPrev?.first
+        if (canonicalLatest != null) {
+            val latestDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, canonicalLatest.first)
+            val oldLatestBytes = runCatching {
+                resolver.openInputStream(latestDocUri)?.use { it.readBytes() }
+            }.getOrNull()
+
+            if (oldLatestBytes != null && oldLatestBytes.isNotEmpty()) {
+                val prevDocUri: Uri? = if (canonicalPrev != null) {
+                    DocumentsContract.buildDocumentUriUsingTree(treeUri, canonicalPrev.first)
+                } else {
+                    DocumentsContract.createDocument(
+                        resolver,
+                        parentDocUri,
+                        "application/json",
+                        PREV_BACKUP_FILE_NAME
+                    )
+                }
+                if (prevDocUri != null) {
+                    keptPrevDocId = DocumentsContract.getDocumentId(prevDocUri)
+                    resolver.openOutputStream(prevDocUri, "wt")?.use { out ->
+                        out.write(oldLatestBytes)
+                        out.flush()
+                    }
+                }
+            }
+        }
+
+        val targetLatestUri: Uri? = if (canonicalLatest != null) {
+            DocumentsContract.buildDocumentUriUsingTree(treeUri, canonicalLatest.first)
         } else {
             DocumentsContract.createDocument(
                 resolver,
@@ -109,24 +205,27 @@ class AutoBackupManager(private val context: Context) {
             )
         }
 
-        if (targetDocUri != null) {
-            resolver.openOutputStream(targetDocUri, "wt")?.use { out ->
+        var keptLatestDocId: String? = canonicalLatest?.first
+        if (targetLatestUri != null) {
+            keptLatestDocId = DocumentsContract.getDocumentId(targetLatestUri)
+            resolver.openOutputStream(targetLatestUri, "wt")?.use { out ->
                 out.write(bytes)
                 out.flush()
             }
         }
 
-        // حذف أي نسخ قديمة أو مكررة في نفس المجلد بحيث تبقى نسخة واحدة فقط
-        val keepDocId = canonical?.first
+        // حذف أي نسخ قديمة أو مكررة بحيث تبقى آخر نسختين فقط في المجلد
         existingBackups.forEach { (docId, name) ->
-            if (docId != keepDocId && (keepDocId != null || name != BACKUP_FILE_NAME)) {
+            val isKeptLatest = docId == keptLatestDocId && name == BACKUP_FILE_NAME
+            val isKeptPrev = docId == keptPrevDocId && name == PREV_BACKUP_FILE_NAME
+            if (!isKeptLatest && !isKeptPrev) {
                 val oldUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                 runCatching { DocumentsContract.deleteDocument(resolver, oldUri) }
             }
         }
     }
 
-    private fun readSafBackup(treeUri: Uri): String? {
+    private fun readSafBackup(treeUri: Uri, fileName: String): String? {
         val resolver = context.contentResolver
         val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
@@ -147,7 +246,7 @@ class AutoBackupManager(private val context: Context) {
             while (cursor.moveToNext()) {
                 val docId = cursor.getString(idCol) ?: continue
                 val name = cursor.getString(nameCol) ?: continue
-                if (name == BACKUP_FILE_NAME) {
+                if (name == fileName) {
                     targetDocId = docId
                     break
                 }
@@ -165,6 +264,7 @@ class AutoBackupManager(private val context: Context) {
         private const val DIR_NAME = "auto_backup"
         private const val BACKUP_FILE_PREFIX = "sebhaty_auto_backup"
         const val BACKUP_FILE_NAME = "sebhaty_auto_backup.json"
+        const val PREV_BACKUP_FILE_NAME = "sebhaty_auto_backup_prev.json"
         private const val TMP_FILE_NAME = "sebhaty_auto_backup.tmp"
     }
 }

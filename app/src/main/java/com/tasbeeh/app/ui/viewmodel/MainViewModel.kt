@@ -13,6 +13,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.tasbeeh.app.TasbeehApplication
+import com.tasbeeh.app.data.backup.AutoBackupInfo
 import com.tasbeeh.app.data.local.DailyStatEntity
 import com.tasbeeh.app.data.local.DhikrEntity
 import com.tasbeeh.app.data.local.SessionEntity
@@ -518,8 +519,8 @@ class MainViewModel(
         return repository.performAutoBackupNow()
     }
 
-    suspend fun restoreFromAutoBackup(): Result<Unit> {
-        val result = repository.restoreFromAutoBackup()
+    suspend fun restoreFromAutoBackup(usePrevious: Boolean = false): Result<Unit> {
+        val result = repository.restoreFromAutoBackup(usePrevious = usePrevious)
         if (result.isSuccess) {
             _pendingDelta.value = 0
             _sessionCount.value = 0
@@ -528,6 +529,10 @@ class MainViewModel(
             ReminderScheduler.rescheduleAll(app, updated)
         }
         return result
+    }
+
+    suspend fun getAutoBackupInfo(): AutoBackupInfo {
+        return repository.getAutoBackupInfo()
     }
 
     fun setAutoBackupFolderUri(uri: Uri?) {

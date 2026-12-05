@@ -92,10 +92,10 @@ object NotificationChannels {
 
         val smartFgsChannel = NotificationChannel(
             CHANNEL_SMART_FGS,
-            "مراقبة تذكير الصباح الذكي",
+            "مراقبة التذكير الذكي في الخلفية",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "إشعار صامت أثناء انتظار بداية اليوم لتذكير الصباح الذكي"
+            description = "إشعار صامت يوضح أن التذكير الذكي ينتظر فتح الهاتف"
             setSound(null, null)
             enableVibration(false)
             setShowBadge(false)

@@ -1,6 +1,7 @@
 package com.tasbeeh.app.data.repository
 
 import androidx.room.withTransaction
+import com.tasbeeh.app.data.backup.AutoBackupInfo
 import com.tasbeeh.app.data.backup.AutoBackupManager
 import com.tasbeeh.app.data.local.AppDatabase
 import com.tasbeeh.app.data.local.DailyStatEntity
@@ -176,7 +177,7 @@ class TasbeehRepository(
         return backupMutex.withLock {
             val json = exportBackupJson()
             val treeUri = settingsStore.getSettingsSync().autoBackupTreeUri
-            val saved = manager.saveSingleAutoBackup(json, treeUri)
+            val saved = manager.saveRollingAutoBackup(json, treeUri)
             if (saved) {
                 settingsStore.setLastAutoBackupAt(System.currentTimeMillis())
             }
@@ -184,12 +185,21 @@ class TasbeehRepository(
         }
     }
 
-    suspend fun restoreFromAutoBackup(): Result<Unit> {
+    suspend fun restoreFromAutoBackup(usePrevious: Boolean = false): Result<Unit> {
         val manager = autoBackupManager ?: return Result.failure(IllegalStateException("Backup manager unavailable"))
         val treeUri = settingsStore.getSettingsSync().autoBackupTreeUri
-        val raw = manager.readLatestAutoBackup(treeUri)
-            ?: return Result.failure(IllegalStateException("No automatic backup found"))
+        val raw = if (usePrevious) {
+            manager.readPreviousAutoBackup(treeUri)
+        } else {
+            manager.readLatestAutoBackup(treeUri)
+        } ?: return Result.failure(IllegalStateException("No automatic backup found"))
         return importBackupJson(raw)
+    }
+
+    suspend fun getAutoBackupInfo(): AutoBackupInfo {
+        val manager = autoBackupManager ?: return AutoBackupInfo()
+        val treeUri = settingsStore.getSettingsSync().autoBackupTreeUri
+        return manager.getAutoBackupInfo(treeUri)
     }
 
     suspend fun hasAutoBackup(): Boolean {

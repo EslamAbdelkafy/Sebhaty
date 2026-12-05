@@ -45,8 +45,8 @@ class SmartMorningService : Service() {
 
         val notification = NotificationCompat.Builder(this, NotificationChannels.CHANNEL_SMART_FGS)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("سبحتي")
-            .setContentText("في انتظار تذكير الأذكار")
+            .setContentTitle("الوضع الذكي مُفعّل")
+            .setContentText("سيصلك تذكير الأذكار تلقائيًا بعد فتح الهاتف")
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)

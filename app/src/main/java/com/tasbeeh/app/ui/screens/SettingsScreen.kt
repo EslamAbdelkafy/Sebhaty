@@ -2,6 +2,10 @@ package com.tasbeeh.app.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.media.RingtoneManager
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -14,15 +18,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -32,6 +41,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.tasbeeh.app.R
 import com.tasbeeh.app.data.preferences.EveningMode
 import com.tasbeeh.app.data.preferences.MorningMode
 import com.tasbeeh.app.data.preferences.ReminderSoundType
@@ -72,6 +83,63 @@ fun SettingsScreen(viewModel: MainViewModel) {
     var activeTimeDialog by remember { mutableStateOf<ActiveTimeDialog?>(null) }
     var showGovernorateDialog by remember { mutableStateOf(false) }
     var showRestDayDialog by remember { mutableStateOf(false) }
+    var activePreviewTag by remember { mutableStateOf<String?>(null) }
+    var previewPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+
+    fun stopSoundPreview() {
+        runCatching {
+            previewPlayer?.stop()
+        }
+        runCatching {
+            previewPlayer?.release()
+        }
+        previewPlayer = null
+        activePreviewTag = null
+    }
+
+    fun toggleSoundPreview(tag: String, soundType: ReminderSoundType, customRawRes: Int) {
+        if (activePreviewTag == tag) {
+            stopSoundPreview()
+            return
+        }
+        stopSoundPreview()
+        if (soundType == ReminderSoundType.SILENT) return
+
+        val uri = when (soundType) {
+            ReminderSoundType.CUSTOM ->
+                Uri.parse("android.resource://${context.packageName}/$customRawRes")
+            ReminderSoundType.SYSTEM ->
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            ReminderSoundType.SILENT -> return
+        } ?: return
+
+        runCatching {
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                setDataSource(context, uri)
+                setOnCompletionListener {
+                    stopSoundPreview()
+                }
+                prepare()
+                start()
+            }
+            previewPlayer = mp
+            activePreviewTag = tag
+        }.onFailure {
+            stopSoundPreview()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            stopSoundPreview()
+        }
+    }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -239,7 +307,16 @@ fun SettingsScreen(viewModel: MainViewModel) {
 
                     SoundSelectorRow(
                         selected = settings.morningSoundType,
-                        onSelect = viewModel::setMorningSoundType
+                        onSelect = viewModel::setMorningSoundType,
+                        testLabel = "تجربة نغمة الصباح",
+                        isPlayingTest = activePreviewTag == "MORNING",
+                        onTestClick = {
+                            toggleSoundPreview(
+                                tag = "MORNING",
+                                soundType = settings.morningSoundType,
+                                customRawRes = R.raw.adhkar_morning_tone
+                            )
+                        }
                     )
                 }
             }
@@ -351,7 +428,16 @@ fun SettingsScreen(viewModel: MainViewModel) {
 
                     SoundSelectorRow(
                         selected = settings.eveningSoundType,
-                        onSelect = viewModel::setEveningSoundType
+                        onSelect = viewModel::setEveningSoundType,
+                        testLabel = "تجربة نغمة المساء",
+                        isPlayingTest = activePreviewTag == "EVENING",
+                        onTestClick = {
+                            toggleSoundPreview(
+                                tag = "EVENING",
+                                soundType = settings.eveningSoundType,
+                                customRawRes = R.raw.adhkar_evening_tone
+                            )
+                        }
                     )
                 }
             }
@@ -586,9 +672,12 @@ private fun TimeButtonRow(
 @Composable
 private fun SoundSelectorRow(
     selected: ReminderSoundType,
-    onSelect: (ReminderSoundType) -> Unit
+    onSelect: (ReminderSoundType) -> Unit,
+    testLabel: String? = null,
+    isPlayingTest: Boolean = false,
+    onTestClick: (() -> Unit)? = null
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("صوت التنبيه", style = MaterialTheme.typography.labelLarge)
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -600,6 +689,20 @@ private fun SoundSelectorRow(
                     onClick = { onSelect(sound) },
                     label = { Text(sound.labelAr) }
                 )
+            }
+        }
+        if (testLabel != null && onTestClick != null && selected != ReminderSoundType.SILENT) {
+            OutlinedButton(
+                onClick = onTestClick,
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(
+                    imageVector = if (isPlayingTest) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.size(6.dp))
+                Text(if (isPlayingTest) "إيقاف الصوت" else testLabel)
             }
         }
     }

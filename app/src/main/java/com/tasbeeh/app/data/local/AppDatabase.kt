@@ -11,7 +11,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [DhikrEntity::class, SessionEntity::class, DailyStatEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -32,30 +32,43 @@ abstract class AppDatabase : RoomDatabase() {
 
         private val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                val now = System.currentTimeMillis()
-                var nextOrder = 18
-                db.query("SELECT COALESCE(MAX(sortOrder), -1) FROM adhkar").use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        nextOrder = cursor.getInt(0) + 1
-                    }
+                insertMissingSeeds(db, DefaultAdhkarSeed.v2Additions)
+            }
+        }
+
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                insertMissingSeeds(db, DefaultAdhkarSeed.v3Additions)
+            }
+        }
+
+        private fun insertMissingSeeds(
+            db: SupportSQLiteDatabase,
+            seeds: List<Pair<String, Int>>
+        ) {
+            val now = System.currentTimeMillis()
+            var nextOrder = 0
+            db.query("SELECT COALESCE(MAX(sortOrder), -1) FROM adhkar").use { cursor ->
+                if (cursor.moveToFirst()) {
+                    nextOrder = cursor.getInt(0) + 1
                 }
-                DefaultAdhkarSeed.v2Additions.forEachIndexed { offset, seed ->
-                    val exists = db.query(
-                        "SELECT 1 FROM adhkar WHERE text = ? LIMIT 1",
-                        arrayOf(seed.first)
-                    ).use { c -> c.moveToFirst() }
-                    if (!exists) {
-                        val values = ContentValues().apply {
-                            put("text", seed.first)
-                            put("targetCount", seed.second)
-                            put("currentCount", 0)
-                            put("totalCount", 0L)
-                            put("sortOrder", nextOrder + offset)
-                            put("isDefault", 1)
-                            put("createdAt", now + offset)
-                        }
-                        db.insert("adhkar", SQLiteDatabase.CONFLICT_IGNORE, values)
+            }
+            seeds.forEachIndexed { offset, seed ->
+                val exists = db.query(
+                    "SELECT 1 FROM adhkar WHERE text = ? LIMIT 1",
+                    arrayOf(seed.first)
+                ).use { c -> c.moveToFirst() }
+                if (!exists) {
+                    val values = ContentValues().apply {
+                        put("text", seed.first)
+                        put("targetCount", seed.second)
+                        put("currentCount", 0)
+                        put("totalCount", 0L)
+                        put("sortOrder", nextOrder + offset)
+                        put("isDefault", 1)
+                        put("createdAt", now + offset)
                     }
+                    db.insert("adhkar", SQLiteDatabase.CONFLICT_IGNORE, values)
                 }
             }
         }
@@ -66,7 +79,7 @@ abstract class AppDatabase : RoomDatabase() {
                 AppDatabase::class.java,
                 "sebhaty.db"
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)
@@ -121,8 +134,21 @@ object DefaultAdhkarSeed {
         "رَضِيتُ بِاللَّهِ رَبًّا، وَبِالْإِسْلَامِ دِينًا، وَبِمُحَمَّدٍ ﷺ نَبِيًّا" to 3,
         "بِسْمِ اللَّهِ الَّذِي لَا يَضُرُّ مَعَ اسْمِهِ شَيْءٌ فِي الْأَرْضِ وَلَا فِي السَّمَاءِ وَهُوَ السَّمِيعُ الْعَلِيمُ" to 3,
         "أستغفِرُ اللهَ العظيم الذي لا إله إلا هو الحَيَّ القيومَ وأتوبُ إليه" to 100,
-        "اللَّهُمَّ صَلِّ عَلَى مُحَمَّدٍ وَعَلَى آلِ مُحَمَّدٍ، كَمَا صَلَّيْتَ عَلَى إِبْرَاهِيمَ وَعَلَى آلِ إِبْرَاهِيمَ، إِنَّكَ حَمِيدٌ مَجِيدٌ. اللَّهُمَّ بَارِكْ عَلَى مُحَمَّدٍ وَعَلَى آلِ مُحَمَّدٍ، كَمَا بَارَكْتَ عَلَى إِبْرَاهِيمَ وَعَلَى آلِ إِبْرَاهِيمَ، إِنَّكَ حَمِيدٌ مَجِيدٌ" to 100
+        "اللَّهُمَّ صَلِّ عَلَى مُحَمَّدٍ وَعَلَى آلِ مُحَمَّدٍ، كَمَا صَلَّيْتَ عَلَى إِبْرَاهِيمَ وَعَلَى آلِ إِبْرَاهِيمَ، إِنَّكَ حَمِيدٌ مَجِيدٌ. اللَّهُمَّ بَارِكْ عَلَى مُحَمَّدٍ وَعَلَى آلِ مُحَمَّدٍ، كَمَا بَارَكْتَ عَلَى إِبْرَاهِيمَ وَعَلَى آلِ إِبْرَاهِيمَ، إِنَّكَ حَمِيدٌ مَجِيدٌ" to 100,
+        // v3 additions
+        "سُبْحَانَ اللَّهِ وَبِحَمْدِهِ، سُبْحَانَ اللَّهِ الْعَظِيمِ" to 100,
+        "يَا ذَا الْجَلَالِ وَالْإِكْرَامِ" to 100,
+        "اللَّهُمَّ أَعِنِّي عَلَى ذِكْرِكَ، وَشُكْرِكَ، وَحُسْنِ عِبَادَتِكَ" to 33,
+        "اللَّهُمَّ اغْفِرْ لِي، وَارْحَمْنِي، وَاهْدِنِي، وَعَافِنِي، وَارْزُقْنِي" to 33,
+        "سُبْحَانَ اللَّهِ وَبِحَمْدِهِ، عَدَدَ خَلْقِهِ، وَرِضَا نَفْسِهِ، وَزِنَةَ عَرْشِهِ، وَمِدَادَ كَلِمَاتِهِ" to 3,
+        "حَسْبِيَ اللَّهُ لَا إِلَهَ إِلَّا هُوَ عَلَيْهِ تَوَكَّلْتُ وَهُوَ رَبُّ الْعَرْشِ الْعَظِيمِ" to 7,
+        "اللَّهُمَّ أَنْتَ رَبِّي لَا إِلَهَ إِلَّا أَنْتَ، خَلَقْتَنِي وَأَنَا عَبْدُكَ، وَأَنَا عَلَى عَهْدِكَ وَوَعْدِكَ مَا اسْتَطَعْتُ، أَعُوذُ بِكَ مِنْ شَرِّ مَا صَنَعْتُ، أَبُوءُ لَكَ بِنِعْمَتِكَ عَلَيَّ، وَأَبُوءُ بِذَنْبِي فَاغْفِرْ لِي فَإِنَّهُ لَا يَغْفِرُ الذُّنُوبَ إِلَّا أَنْتَ" to 1,
+        "أَعُوذُ بِكَلِمَاتِ اللَّهِ التَّامَّاتِ مِنْ شَرِّ مَا خَلَقَ" to 3,
+        "اللَّهُمَّ عَافِنِي فِي بَدَنِي، اللَّهُمَّ عَافِنِي فِي سَمْعِي، اللَّهُمَّ عَافِنِي فِي بَصَرِي، لَا إِلَهَ إِلَّا أَنْتَ" to 3,
+        "اللَّهُمَّ إِنِّي أَسْأَلُكَ عِلْمًا نَافِعًا، وَرِزْقًا طَيِّبًا، وَعَمَلًا مُتَقَبَّلًا" to 3,
+        "اللَّهُمَّ إِنِّي أَعُوذُ بِكَ مِنَ الْهَمِّ وَالْحَزَنِ، وَالْعَجْزِ وَالْكَسَلِ، وَالْجُبْنِ وَالْبُخْلِ، وَضَلَعِ الدَّيْنِ، وَغَلَبَةِ الرِّجَالِ" to 3
     )
 
-    val v2Additions: List<Pair<String, Int>> = items.takeLast(2)
+    val v2Additions: List<Pair<String, Int>> = items.subList(18, 20)
+    val v3Additions: List<Pair<String, Int>> = items.takeLast(11)
 }
