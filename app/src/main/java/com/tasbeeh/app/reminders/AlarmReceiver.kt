@@ -16,7 +16,6 @@ import com.tasbeeh.app.TasbeehApplication
 import com.tasbeeh.app.data.preferences.EveningMode
 import com.tasbeeh.app.data.preferences.MorningMode
 import com.tasbeeh.app.data.preferences.ReminderSoundType
-import com.tasbeeh.app.data.repository.TasbeehRepository
 import com.tasbeeh.app.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,9 +45,11 @@ class AlarmReceiver : BroadcastReceiver() {
                             settings.lastMorningTriggeredDate != todayStr
                         ) {
                             app.settingsStore.setSmartMorningScheduledAt(0L)
-                            val started = SmartMorningService.startSafe(context)
+                            val started = SmartMorningService.startSafe(context, autoFallback = false)
                             if (started) {
                                 ReminderScheduler.scheduleSmartMorningBackup(context, settings)
+                            } else {
+                                SmartMorningService.fallbackToScheduledModeNow(context)
                             }
                         }
                     }
@@ -88,9 +89,11 @@ class AlarmReceiver : BroadcastReceiver() {
                             settings.lastEveningTriggeredDate != todayStr
                         ) {
                             app.settingsStore.setSmartEveningScheduledAt(0L)
-                            val started = SmartMorningService.startSafe(context)
+                            val started = SmartMorningService.startSafe(context, autoFallback = false)
                             if (started) {
                                 ReminderScheduler.scheduleSmartEveningBackup(context, settings)
+                            } else {
+                                SmartMorningService.fallbackToScheduledModeNow(context)
                             }
                         }
                     }
@@ -121,10 +124,10 @@ class AlarmReceiver : BroadcastReceiver() {
                     }
 
                     ReminderScheduler.ACTION_STREAK_FIRE -> {
-                        if (settings.streakReminderEnabled) {
-                            val todayTotal = app.repository.getTodayTotalSync(
-                                TasbeehRepository.todayDateString()
-                            )
+                        val isRestDay = settings.streakRestDayOfWeek in 1..7 &&
+                            today.dayOfWeek.value == settings.streakRestDayOfWeek
+                        if (settings.streakReminderEnabled && !isRestDay) {
+                            val todayTotal = app.repository.getTodayTotalSync(todayStr)
                             val minDaily = settings.streakMinDaily.coerceAtLeast(1)
                             if (todayTotal < minDaily) {
                                 val remaining = minDaily - todayTotal

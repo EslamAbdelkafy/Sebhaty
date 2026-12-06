@@ -5,10 +5,12 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -29,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -38,22 +42,23 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -71,12 +76,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -93,8 +101,13 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.tasbeeh.app.ui.theme.SebhatyDesign
 import com.tasbeeh.app.ui.viewmodel.MainViewModel
+import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -113,6 +126,7 @@ fun TasbeehScreen(
     val sessionCount by viewModel.sessionCount.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val streakSummary by viewModel.streakSummary.collectAsStateWithLifecycle()
+    val extColors = SebhatyDesign.colors
 
     val view = LocalView.current
     val context = LocalContext.current
@@ -152,13 +166,32 @@ fun TasbeehScreen(
         }
     }
 
-    var pulseTrigger by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (pulseTrigger) 0.96f else 1f,
-        animationSpec = tween(durationMillis = 90),
-        finishedListener = { pulseTrigger = false },
-        label = "counterScale"
-    )
+    var lastAnimatedCount by remember(activeDhikr?.id) { mutableIntStateOf(count) }
+    val pulseScale = remember { Animatable(1f) }
+    val rippleProgress = remember { Animatable(1f) }
+    var lastTapOffset by remember { mutableStateOf<Offset?>(null) }
+
+    LaunchedEffect(activeDhikr?.id, count) {
+        if (count > lastAnimatedCount) {
+            pulseScale.snapTo(0.955f)
+            pulseScale.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
+            )
+        }
+        lastAnimatedCount = count
+    }
+
+    var normalTapSeq by remember { mutableIntStateOf(0) }
+    LaunchedEffect(normalTapSeq) {
+        if (normalTapSeq > 0) {
+            rippleProgress.snapTo(0f)
+            rippleProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing)
+            )
+        }
+    }
 
     var showResetConfirm by remember { mutableStateOf(false) }
     var showQuickSettings by remember { mutableStateOf(false) }
@@ -170,10 +203,16 @@ fun TasbeehScreen(
     val target = (activeDhikr?.targetCount ?: 33).coerceAtLeast(1)
     val inCycleCount = if (count == 0) 0 else ((count - 1) % target) + 1
     val completedCycles = count / target
+    val isCycleComplete = inCycleCount == target && count > 0
     val progress by animateFloatAsState(
         targetValue = inCycleCount.toFloat() / target.toFloat(),
-        animationSpec = tween(durationMillis = 140),
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
         label = "ringProgress"
+    )
+    val activeHaloColor by animateColorAsState(
+        targetValue = if (isCycleComplete) extColors.gold else extColors.dialGlow,
+        animationSpec = tween(durationMillis = 260),
+        label = "haloColor"
     )
 
     if (settings.tasbeehStealthBlackMode) {
@@ -307,178 +346,39 @@ fun TasbeehScreen(
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
     }
 
     Column(modifier = containerModifier) {
         if (settings.tasbeehFullscreen) {
-            // شريط علوي مختصر في وضع ملء الشاشة
-            Row(
+            // شريط علوي أنيق ومختصر في وضع ملء الشاشة
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                shape = RoundedCornerShape(18.dp),
+                color = extColors.cardSurface,
+                border = BorderStroke(1.dp, extColors.cardBorder)
             ) {
-                Surface(
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .clickable { onOpenAdhkarPicker() },
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = activeDhikr?.text ?: "سُبْحَانَ اللَّهِ",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.size(6.dp))
-                Surface(
-                    modifier = Modifier.clickable { showTargetDialog = true },
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "الهدف: $target",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.Edit,
-                            contentDescription = "تعديل الهدف",
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                }
-                IconButton(onClick = { viewModel.setTasbeehStealthBlackMode(true) }) {
-                    Icon(
-                        imageVector = Icons.Rounded.Bedtime,
-                        contentDescription = "الشاشة السوداء الخافتة"
-                    )
-                }
-                IconButton(onClick = { showQuickSettings = true }) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tune,
-                        contentDescription = "إعدادات التسبيح"
-                    )
-                }
-                IconButton(onClick = { viewModel.setTasbeehFullscreen(false) }) {
-                    Icon(
-                        imageVector = Icons.Rounded.FullscreenExit,
-                        contentDescription = "إلغاء ملء الشاشة"
-                    )
-                }
-            }
-        } else {
-            // الكارت العلوي: يكمل العدّ أو يفتح اختيار الأذكار + أزرار التحكم السريعة
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Text(
-                                text = "اليوم: ${streakSummary.todayTotal} • ${streakSummary.currentStreak} 🔥",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Surface(
-                                modifier = Modifier.clickable { showTargetDialog = true },
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = "الهدف: $target",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Rounded.Edit,
-                                        contentDescription = "تغيير الهدف",
-                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = { viewModel.setTasbeehStealthBlackMode(true) },
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Bedtime,
-                                    contentDescription = "الشاشة السوداء الخافتة",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = { showQuickSettings = true },
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Tune,
-                                    contentDescription = "إعدادات التسبيح",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = { viewModel.setTasbeehFullscreen(true) },
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Fullscreen,
-                                    contentDescription = "ملء الشاشة",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-                    }
-
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { onOpenAdhkarPicker() }
-                            .padding(vertical = 2.dp),
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = activeDhikr?.text ?: "سُبْحَانَ اللَّهِ",
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            maxLines = 3,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
@@ -486,8 +386,242 @@ fun TasbeehScreen(
                             imageVector = Icons.Rounded.SwapHoriz,
                             contentDescription = "تغيير الذكر",
                             tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { showTargetDialog = true },
+                        shape = RoundedCornerShape(10.dp),
+                        color = extColors.goldContainer
+                    ) {
+                        Text(
+                            text = "$target",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = extColors.onGoldContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { viewModel.setTasbeehStealthBlackMode(true) },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bedtime,
+                            contentDescription = "الشاشة السوداء الخافتة",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { showQuickSettings = true },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "إعدادات التسبيح",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { viewModel.setTasbeehFullscreen(false) },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FullscreenExit,
+                            contentDescription = "إلغاء ملء الشاشة",
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp)
                         )
+                    }
+                }
+            }
+        } else {
+            // شريط الحالة العلوي: إحصاء اليوم والسلسلة + أزرار الأدوات السريعة
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = extColors.cardSurface,
+                    border = BorderStroke(1.dp, extColors.cardBorder)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "اليوم ${String.format(Locale.US, "%,d", streakSummary.todayTotal)}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(4.dp)
+                                .clip(CircleShape)
+                                .background(extColors.gold)
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.LocalFireDepartment,
+                                contentDescription = null,
+                                tint = extColors.gold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "${streakSummary.currentStreak}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TopActionIcon(
+                        icon = Icons.Rounded.Bedtime,
+                        contentDescription = "الشاشة السوداء الخافتة",
+                        onClick = { viewModel.setTasbeehStealthBlackMode(true) }
+                    )
+                    TopActionIcon(
+                        icon = Icons.Rounded.Tune,
+                        contentDescription = "إعدادات التسبيح",
+                        onClick = { showQuickSettings = true }
+                    )
+                    TopActionIcon(
+                        icon = Icons.Rounded.Fullscreen,
+                        contentDescription = "ملء الشاشة",
+                        onClick = { viewModel.setTasbeehFullscreen(true) }
+                    )
+                }
+            }
+
+            // بطاقة الذكر النشط
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = extColors.cardSurface,
+                border = BorderStroke(1.dp, extColors.cardBorder),
+                shadowElevation = if (extColors.isDark) 0.dp else 2.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(44.dp)
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+                                        extColors.gold
+                                    )
+                                )
+                            )
+                    )
+
+                    Text(
+                        text = activeDhikr?.text ?: "سُبْحَانَ اللَّهِ",
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 21.sp,
+                            lineHeight = 32.sp
+                        ),
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onOpenAdhkarPicker() }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onOpenAdhkarPicker() },
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SwapHoriz,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "تغيير الذكر",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { showTargetDialog = true },
+                            shape = RoundedCornerShape(10.dp),
+                            color = extColors.goldContainer
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Flag,
+                                    contentDescription = null,
+                                    tint = extColors.onGoldContainer,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "الهدف: $target",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = extColors.onGoldContainer
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "تغيير الهدف",
+                                    tint = extColors.onGoldContainer.copy(alpha = 0.8f),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -497,47 +631,158 @@ fun TasbeehScreen(
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .pointerInput(activeDhikr?.id, settings.edgeGuardEnabled) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val x = down.position.x
-                        val withinSafeArea = !settings.edgeGuardEnabled ||
-                            (x >= edgeGuardPx && x <= size.width - edgeGuardPx)
-                        if (withinSafeArea) {
-                            pulseTrigger = true
-                            viewModel.onTapCount()
-                        }
-                    }
-                },
+                .fillMaxWidth(),
             contentAlignment = Alignment.Center
         ) {
+            // طبقة استقبال اللمس والتموّج الخفيف خلف عناصر القرص
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .pointerInput(activeDhikr?.id, settings.edgeGuardEnabled) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val x = down.position.x
+                            val withinSafeArea = !settings.edgeGuardEnabled ||
+                                (x >= edgeGuardPx && x <= size.width - edgeGuardPx)
+                            if (withinSafeArea) {
+                                lastTapOffset = down.position
+                                normalTapSeq += 1
+                                viewModel.onTapCount()
+                            }
+                        }
+                    }
+            ) {
+                val tapOrigin = lastTapOffset
+                val rProg = rippleProgress.value
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    // هالة محيطية هادئة خلف السبحة
+                    val ambientRadius = size.minDimension * 0.52f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                activeHaloColor.copy(alpha = if (extColors.isDark) 0.14f else 0.10f),
+                                activeHaloColor.copy(alpha = 0.03f),
+                                Color.Transparent
+                            ),
+                            center = center,
+                            radius = ambientRadius
+                        ),
+                        radius = ambientRadius,
+                        center = center
+                    )
+
+                    if (tapOrigin != null && rProg < 0.99f) {
+                        val rippleRadius = (36.dp.toPx() + 120.dp.toPx() * rProg)
+                        val rippleAlpha = (1f - rProg) * 0.18f
+                        drawCircle(
+                            color = activeHaloColor.copy(alpha = rippleAlpha),
+                            radius = rippleRadius,
+                            center = tapOrigin,
+                            style = Stroke(width = (3.dp.toPx() * (1f - rProg * 0.6f)).coerceAtLeast(1f))
+                        )
+                    }
+                }
+            }
+
             val trackColor = MaterialTheme.colorScheme.surfaceVariant
-            val progressColor = MaterialTheme.colorScheme.primary
-            val secondaryColor = MaterialTheme.colorScheme.secondary
+            val borderColor = extColors.cardBorder
+            val innerTopColor = extColors.dialInnerSurface
+            val innerBottomColor = extColors.subtleSurface
+            val arcStartColor = if (isCycleComplete) extColors.gold else extColors.progressStart
+            val arcEndColor = if (isCycleComplete) Color(0xFFF0D278) else extColors.progressEnd
+            val beadInactiveColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+            val beadActiveColor = if (isCycleComplete) extColors.gold else MaterialTheme.colorScheme.primary
 
             Box(
                 modifier = Modifier
-                    .size(if (settings.tasbeehFullscreen) 300.dp else 270.dp)
-                    .scale(scale),
+                    .size(if (settings.tasbeehFullscreen) 316.dp else 284.dp)
+                    .scale(pulseScale.value),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val strokeWidth = 16.dp.toPx()
+                    val outerBeadRadius = size.minDimension / 2f - 4.dp.toPx()
+                    val beadCount = 33
+                    val litBeads = (progress * beadCount).roundToInt()
+
+                    // حبات المسبحة الـ 33 المحيطة بالقرص
+                    for (i in 0 until beadCount) {
+                        val angleRad = ((-90.0 + (360.0 / beadCount) * i) * PI / 180.0)
+                        val bx = center.x + (outerBeadRadius * cos(angleRad)).toFloat()
+                        val by = center.y + (outerBeadRadius * sin(angleRad)).toFloat()
+                        val isLit = i < litBeads
+                        drawCircle(
+                            color = if (isLit) beadActiveColor.copy(alpha = 0.85f) else beadInactiveColor,
+                            radius = if (isLit) 2.5.dp.toPx() else 1.8.dp.toPx(),
+                            center = Offset(bx, by)
+                        )
+                    }
+
+                    val ringInset = 18.dp.toPx()
+                    val ringDiameter = size.minDimension - ringInset * 2f
+                    val ringTopLeft = Offset(
+                        (size.width - ringDiameter) / 2f,
+                        (size.height - ringDiameter) / 2f
+                    )
+                    val ringSize = Size(ringDiameter, ringDiameter)
+                    val strokeWidth = 14.dp.toPx()
+
+                    // القرص الداخلي المتدرج
+                    val innerDiscRadius = (ringDiameter - strokeWidth) / 2f - 6.dp.toPx()
+                    drawCircle(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(innerTopColor, innerBottomColor),
+                            startY = center.y - innerDiscRadius,
+                            endY = center.y + innerDiscRadius
+                        ),
+                        radius = innerDiscRadius,
+                        center = center
+                    )
+                    drawCircle(
+                        color = borderColor.copy(alpha = 0.7f),
+                        radius = innerDiscRadius,
+                        center = center,
+                        style = Stroke(width = 1.dp.toPx())
+                    )
+
+                    // مسار الحلقة الخلفي
                     drawArc(
-                        color = trackColor,
+                        color = trackColor.copy(alpha = 0.75f),
                         startAngle = 0f,
                         sweepAngle = 360f,
                         useCenter = false,
+                        topLeft = ringTopLeft,
+                        size = ringSize,
                         style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
                     )
-                    drawArc(
-                        color = if (inCycleCount == target) secondaryColor else progressColor,
-                        startAngle = -90f,
-                        sweepAngle = progress * 360f,
-                        useCenter = false,
-                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-                    )
+
+                    // قوس التقدم المتدرج
+                    val sweep = (progress * 360f).coerceIn(0f, 360f)
+                    if (sweep > 0.5f) {
+                        drawArc(
+                            brush = Brush.linearGradient(
+                                colors = listOf(arcStartColor, arcEndColor),
+                                start = Offset(ringTopLeft.x, ringTopLeft.y),
+                                end = Offset(ringTopLeft.x + ringDiameter, ringTopLeft.y + ringDiameter)
+                            ),
+                            startAngle = -90f,
+                            sweepAngle = sweep,
+                            useCenter = false,
+                            topLeft = ringTopLeft,
+                            size = ringSize,
+                            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                        )
+
+                        // نقطة مضيئة في مقدمة قوس التقدم
+                        val tipAngleRad = ((-90.0 + sweep) * PI / 180.0)
+                        val arcRadius = ringDiameter / 2f
+                        val tipX = center.x + (arcRadius * cos(tipAngleRad)).toFloat()
+                        val tipY = center.y + (arcRadius * sin(tipAngleRad)).toFloat()
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.9f),
+                            radius = 3.5.dp.toPx(),
+                            center = Offset(tipX, tipY)
+                        )
+                    }
                 }
 
                 Column(
@@ -545,34 +790,47 @@ fun TasbeehScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = count.toString(),
-                        fontSize = if (settings.tasbeehFullscreen) 70.sp else 62.sp,
+                        text = String.format(Locale.US, "%,d", count),
+                        fontSize = if (settings.tasbeehFullscreen) 72.sp else 64.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.onBackground
+                        color = MaterialTheme.colorScheme.onBackground,
+                        letterSpacing = (-1).sp
                     )
                     Surface(
-                        modifier = Modifier.clickable { showTargetDialog = true },
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { showTargetDialog = true },
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                        color = if (isCycleComplete) {
+                            extColors.goldContainer
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isCycleComplete) extColors.gold.copy(alpha = 0.45f)
+                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                        )
                     ) {
                         Text(
                             text = "$inCycleCount / $target",
                             style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            color = if (isCycleComplete) extColors.onGoldContainer else MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                         )
                     }
                     if (completedCycles > 0) {
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.secondaryContainer
+                            color = extColors.goldContainer
                         ) {
                             Text(
-                                text = "الدورات المكتملة: $completedCycles",
+                                text = "الدورات: $completedCycles",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                fontWeight = FontWeight.Bold,
+                                color = extColors.onGoldContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
                             )
                         }
                     }
@@ -582,51 +840,77 @@ fun TasbeehScreen(
             if (!settings.tasbeehFullscreen) {
                 Text(
                     text = "اضغط في أي مكان للتسبيح",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 14.dp)
+                        .padding(bottom = 10.dp)
                 )
             }
         }
 
         // الشريط السفلي: عدد الجلسة الحالية وزر التصفير
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = extColors.cardSurface,
+            border = BorderStroke(1.dp, extColors.cardBorder)
         ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surface
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "الجلسة الحالية: $sessionCount",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                )
-            }
-
-            OutlinedButton(
-                onClick = {
-                    if (count > 0 || sessionCount > 0) {
-                        showResetConfirm = true
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "الجلسة الحالية",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                    ) {
+                        Text(
+                            text = String.format(Locale.US, "%,d", sessionCount),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
                     }
-                },
-                enabled = count > 0 || sessionCount > 0,
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "تصفير",
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.size(6.dp))
-                Text("تصفير وحفظ الجلسة")
+                }
+
+                FilledTonalButton(
+                    onClick = {
+                        if (count > 0 || sessionCount > 0) {
+                            showResetConfirm = true
+                        }
+                    },
+                    enabled = count > 0 || sessionCount > 0,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = extColors.subtleSurface,
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "تصفير",
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text(
+                        text = "تصفير وحفظ",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
             }
         }
     }
@@ -634,7 +918,7 @@ fun TasbeehScreen(
     if (showResetConfirm) {
         AlertDialog(
             onDismissRequest = { showResetConfirm = false },
-            title = { Text("تصفير العداد") },
+            title = { Text("تصفير العداد", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     if (sessionCount > 0) {
@@ -651,7 +935,7 @@ fun TasbeehScreen(
                         showResetConfirm = false
                     }
                 ) {
-                    Text("تأكيد")
+                    Text("تأكيد", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -679,7 +963,8 @@ fun TasbeehScreen(
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showQuickSettings = false },
-            sheetState = sheetState
+            sheetState = sheetState,
+            containerColor = extColors.cardSurface
         ) {
             Column(
                 modifier = Modifier
@@ -722,7 +1007,7 @@ fun TasbeehScreen(
                     )
                 }
 
-                HorizontalDivider()
+                HorizontalDivider(color = extColors.cardBorder)
 
                 QuickSettingSwitch(
                     label = "الاهتزاز مع كل تسبيحة",
@@ -775,6 +1060,33 @@ fun TasbeehScreen(
 }
 
 @Composable
+private fun TopActionIcon(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit
+) {
+    val extColors = SebhatyDesign.colors
+    Surface(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        shape = CircleShape,
+        color = extColors.cardSurface,
+        border = BorderStroke(1.dp, extColors.cardBorder)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun QuickSettingSwitch(
     label: String,
     checked: Boolean,
@@ -807,7 +1119,7 @@ fun TargetCountDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        title = { Text(title, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
@@ -835,6 +1147,7 @@ fun TargetCountDialog(
                     label = { Text("الهدف المطلوب") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -847,7 +1160,7 @@ fun TargetCountDialog(
                 },
                 enabled = (targetText.toIntOrNull() ?: 0) > 0
             ) {
-                Text(confirmLabel)
+                Text(confirmLabel, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {

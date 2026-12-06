@@ -150,71 +150,71 @@ class SettingsDataStore(private val context: Context) {
         val LAST_AUTO_BACKUP_AT = longPreferencesKey("last_auto_backup_at")
     }
 
-    val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
-        AppSettings(
-            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
-            themeMode = parseEnum(prefs[Keys.THEME_MODE], ThemeMode.SYSTEM),
-            hapticEnabled = prefs[Keys.HAPTIC_ENABLED] ?: true,
-            hapticOnEveryTap = prefs[Keys.HAPTIC_ON_EVERY_TAP] ?: (prefs[Keys.HAPTIC_ENABLED] ?: true),
-            hapticOnTargetReached = prefs[Keys.HAPTIC_ON_TARGET_REACHED] ?: (prefs[Keys.HAPTIC_ENABLED] ?: true),
-            tasbeehFullscreen = prefs[Keys.TASBEEH_FULLSCREEN] ?: false,
-            tasbeehStealthBlackMode = prefs[Keys.TASBEEH_STEALTH_BLACK_MODE] ?: false,
-            soundClickEnabled = prefs[Keys.SOUND_CLICK_ENABLED] ?: false,
-            volumeKeyCountingEnabled = prefs[Keys.VOLUME_KEY_COUNTING] ?: true,
-            edgeGuardEnabled = prefs[Keys.EDGE_GUARD_ENABLED] ?: true,
-            keepScreenOn = prefs[Keys.KEEP_SCREEN_ON] ?: false,
-            activeDhikrId = prefs[Keys.ACTIVE_DHIKR_ID] ?: 1L,
+    val settingsFlow: Flow<AppSettings> = context.dataStore.data.map(::mapPreferences)
 
-            morningEnabled = prefs[Keys.MORNING_ENABLED] ?: true,
-            morningMode = parseEnum(prefs[Keys.MORNING_MODE], MorningMode.SMART),
-            morningUsePrayerWindow = prefs[Keys.MORNING_USE_PRAYER_WINDOW] ?: true,
-            morningFixedHour = prefs[Keys.MORNING_FIXED_HOUR] ?: 7,
-            morningFixedMinute = prefs[Keys.MORNING_FIXED_MINUTE] ?: 0,
-            morningSmartStartHour = prefs[Keys.MORNING_SMART_START_HOUR] ?: 5,
-            morningSmartStartMinute = prefs[Keys.MORNING_SMART_START_MINUTE] ?: 0,
-            morningSmartEndHour = prefs[Keys.MORNING_SMART_END_HOUR] ?: 11,
-            morningSmartEndMinute = prefs[Keys.MORNING_SMART_END_MINUTE] ?: 0,
-            morningSmartDelayMinutes = prefs[Keys.MORNING_SMART_DELAY_MINUTES] ?: 5,
-            morningSoundType = parseEnum(prefs[Keys.MORNING_SOUND_TYPE], ReminderSoundType.CUSTOM),
-            lastMorningTriggeredDate = prefs[Keys.LAST_MORNING_TRIGGERED_DATE] ?: "",
-            smartMorningScheduledTriggerAt = prefs[Keys.SMART_MORNING_SCHEDULED_AT] ?: 0L,
+    private fun mapPreferences(prefs: Preferences): AppSettings = AppSettings(
+        onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
+        themeMode = parseEnum(prefs[Keys.THEME_MODE], ThemeMode.SYSTEM),
+        hapticEnabled = prefs[Keys.HAPTIC_ENABLED] ?: true,
+        hapticOnEveryTap = prefs[Keys.HAPTIC_ON_EVERY_TAP] ?: (prefs[Keys.HAPTIC_ENABLED] ?: true),
+        hapticOnTargetReached = prefs[Keys.HAPTIC_ON_TARGET_REACHED] ?: (prefs[Keys.HAPTIC_ENABLED] ?: true),
+        tasbeehFullscreen = prefs[Keys.TASBEEH_FULLSCREEN] ?: false,
+        tasbeehStealthBlackMode = prefs[Keys.TASBEEH_STEALTH_BLACK_MODE] ?: false,
+        soundClickEnabled = prefs[Keys.SOUND_CLICK_ENABLED] ?: false,
+        volumeKeyCountingEnabled = prefs[Keys.VOLUME_KEY_COUNTING] ?: true,
+        edgeGuardEnabled = prefs[Keys.EDGE_GUARD_ENABLED] ?: true,
+        keepScreenOn = prefs[Keys.KEEP_SCREEN_ON] ?: false,
+        activeDhikrId = prefs[Keys.ACTIVE_DHIKR_ID] ?: 1L,
 
-            eveningEnabled = prefs[Keys.EVENING_ENABLED] ?: true,
-            eveningMode = parseEnum(prefs[Keys.EVENING_MODE], EveningMode.SMART),
-            eveningMinutesAfterAsr = prefs[Keys.EVENING_MINUTES_AFTER_ASR] ?: 10,
-            eveningMinutesBeforeMaghrib = prefs[Keys.EVENING_MINUTES_BEFORE_MAGHRIB] ?: 15,
-            eveningSmartDelayMinutes = prefs[Keys.EVENING_SMART_DELAY_MINUTES] ?: 5,
-            eveningSoundType = parseEnum(prefs[Keys.EVENING_SOUND_TYPE], ReminderSoundType.CUSTOM),
-            maghribOffsetMinutes = prefs[Keys.MAGHRIB_OFFSET_MINUTES] ?: 0,
-            lastEveningTriggeredDate = prefs[Keys.LAST_EVENING_TRIGGERED_DATE] ?: "",
-            smartEveningScheduledTriggerAt = prefs[Keys.SMART_EVENING_SCHEDULED_AT] ?: 0L,
+        morningEnabled = prefs[Keys.MORNING_ENABLED] ?: true,
+        morningMode = parseEnum(prefs[Keys.MORNING_MODE], MorningMode.SMART),
+        morningUsePrayerWindow = prefs[Keys.MORNING_USE_PRAYER_WINDOW] ?: true,
+        morningFixedHour = prefs[Keys.MORNING_FIXED_HOUR] ?: 7,
+        morningFixedMinute = prefs[Keys.MORNING_FIXED_MINUTE] ?: 0,
+        morningSmartStartHour = prefs[Keys.MORNING_SMART_START_HOUR] ?: 5,
+        morningSmartStartMinute = prefs[Keys.MORNING_SMART_START_MINUTE] ?: 0,
+        morningSmartEndHour = prefs[Keys.MORNING_SMART_END_HOUR] ?: 11,
+        morningSmartEndMinute = prefs[Keys.MORNING_SMART_END_MINUTE] ?: 0,
+        morningSmartDelayMinutes = prefs[Keys.MORNING_SMART_DELAY_MINUTES] ?: 5,
+        morningSoundType = parseEnum(prefs[Keys.MORNING_SOUND_TYPE], ReminderSoundType.CUSTOM),
+        lastMorningTriggeredDate = prefs[Keys.LAST_MORNING_TRIGGERED_DATE] ?: "",
+        smartMorningScheduledTriggerAt = prefs[Keys.SMART_MORNING_SCHEDULED_AT] ?: 0L,
 
-            locationAuto = prefs[Keys.LOCATION_AUTO] ?: false,
-            latitude = prefs[Keys.LATITUDE] ?: EgyptGovernorates.defaultGovernorate.latitude,
-            longitude = prefs[Keys.LONGITUDE] ?: EgyptGovernorates.defaultGovernorate.longitude,
-            locationLabel = prefs[Keys.LOCATION_LABEL] ?: EgyptGovernorates.defaultGovernorate.name,
+        eveningEnabled = prefs[Keys.EVENING_ENABLED] ?: true,
+        eveningMode = parseEnum(prefs[Keys.EVENING_MODE], EveningMode.SMART),
+        eveningMinutesAfterAsr = prefs[Keys.EVENING_MINUTES_AFTER_ASR] ?: 10,
+        eveningMinutesBeforeMaghrib = prefs[Keys.EVENING_MINUTES_BEFORE_MAGHRIB] ?: 15,
+        eveningSmartDelayMinutes = prefs[Keys.EVENING_SMART_DELAY_MINUTES] ?: 5,
+        eveningSoundType = parseEnum(prefs[Keys.EVENING_SOUND_TYPE], ReminderSoundType.CUSTOM),
+        maghribOffsetMinutes = prefs[Keys.MAGHRIB_OFFSET_MINUTES] ?: 0,
+        lastEveningTriggeredDate = prefs[Keys.LAST_EVENING_TRIGGERED_DATE] ?: "",
+        smartEveningScheduledTriggerAt = prefs[Keys.SMART_EVENING_SCHEDULED_AT] ?: 0L,
 
-            streakReminderEnabled = prefs[Keys.STREAK_REMINDER_ENABLED] ?: true,
-            streakReminderHour = prefs[Keys.STREAK_REMINDER_HOUR] ?: 21,
-            streakReminderMinute = prefs[Keys.STREAK_REMINDER_MINUTE] ?: 30,
-            streakReminderSoundType = parseEnum(
-                prefs[Keys.STREAK_REMINDER_SOUND_TYPE],
-                ReminderSoundType.SYSTEM
-            ),
-            streakMinDaily = prefs[Keys.STREAK_MIN_DAILY] ?: 33,
-            streakRestDayOfWeek = prefs[Keys.STREAK_REST_DAY] ?: 5,
+        locationAuto = prefs[Keys.LOCATION_AUTO] ?: false,
+        latitude = prefs[Keys.LATITUDE] ?: EgyptGovernorates.defaultGovernorate.latitude,
+        longitude = prefs[Keys.LONGITUDE] ?: EgyptGovernorates.defaultGovernorate.longitude,
+        locationLabel = prefs[Keys.LOCATION_LABEL] ?: EgyptGovernorates.defaultGovernorate.name,
 
-            autoBackupTreeUri = prefs[Keys.AUTO_BACKUP_TREE_URI] ?: "",
-            lastAutoBackupAt = prefs[Keys.LAST_AUTO_BACKUP_AT] ?: 0L
-        )
-    }
+        streakReminderEnabled = prefs[Keys.STREAK_REMINDER_ENABLED] ?: true,
+        streakReminderHour = prefs[Keys.STREAK_REMINDER_HOUR] ?: 21,
+        streakReminderMinute = prefs[Keys.STREAK_REMINDER_MINUTE] ?: 30,
+        streakReminderSoundType = parseEnum(
+            prefs[Keys.STREAK_REMINDER_SOUND_TYPE],
+            ReminderSoundType.SYSTEM
+        ),
+        streakMinDaily = prefs[Keys.STREAK_MIN_DAILY] ?: 33,
+        streakRestDayOfWeek = prefs[Keys.STREAK_REST_DAY] ?: 5,
+
+        autoBackupTreeUri = prefs[Keys.AUTO_BACKUP_TREE_URI] ?: "",
+        lastAutoBackupAt = prefs[Keys.LAST_AUTO_BACKUP_AT] ?: 0L
+    )
 
     suspend fun getSettingsSync(): AppSettings = settingsFlow.first()
 
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        val current = getSettingsSync()
-        val updated = transform(current)
         context.dataStore.edit { prefs ->
+            val current = mapPreferences(prefs)
+            val updated = transform(current)
             prefs[Keys.ONBOARDING_COMPLETED] = updated.onboardingCompleted
             prefs[Keys.THEME_MODE] = updated.themeMode.name
             prefs[Keys.HAPTIC_ENABLED] = updated.hapticOnEveryTap || updated.hapticOnTargetReached

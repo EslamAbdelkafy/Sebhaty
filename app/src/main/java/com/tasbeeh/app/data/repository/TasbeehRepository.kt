@@ -38,7 +38,7 @@ class TasbeehRepository(
     private val sessionDao = database.sessionDao()
     private val dailyStatDao = database.dailyStatDao()
 
-    private val backupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val appIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val backupMutex = Mutex()
     private var debouncedBackupJob: Job? = null
 
@@ -125,8 +125,18 @@ class TasbeehRepository(
         return id
     }
 
-    suspend fun updateDhikr(dhikr: DhikrEntity) {
-        dhikrDao.update(dhikr.copy(text = dhikr.text.trim(), targetCount = dhikr.targetCount.coerceIn(1, 100_000)))
+    suspend fun updateDhikrTarget(dhikrId: Long, targetCount: Int) {
+        dhikrDao.updateTarget(dhikrId, targetCount.coerceIn(1, 100_000))
+        scheduleAutoBackup(immediate = true)
+    }
+
+    suspend fun updateDhikrTextAndTarget(dhikrId: Long, text: String, targetCount: Int) {
+        dhikrDao.updateTextAndTarget(dhikrId, text.trim(), targetCount.coerceIn(1, 100_000))
+        scheduleAutoBackup(immediate = true)
+    }
+
+    suspend fun updateDhikrTargetAndResetCurrent(dhikrId: Long, targetCount: Int) {
+        dhikrDao.updateTargetAndResetCurrent(dhikrId, targetCount.coerceIn(1, 100_000))
         scheduleAutoBackup(immediate = true)
     }
 
@@ -136,8 +146,11 @@ class TasbeehRepository(
     }
 
     suspend fun updateSortOrders(reordered: List<DhikrEntity>) {
-        val updated = reordered.mapIndexed { idx, item -> item.copy(sortOrder = idx) }
-        dhikrDao.updateAll(updated)
+        database.withTransaction {
+            reordered.forEachIndexed { idx, item ->
+                dhikrDao.updateSortOrder(item.id, idx)
+            }
+        }
         scheduleAutoBackup(immediate = true)
     }
 
@@ -148,7 +161,6 @@ class TasbeehRepository(
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
         settingsStore.setOnboardingCompleted(completed)
-        scheduleAutoBackup(immediate = true)
     }
 
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
@@ -156,15 +168,19 @@ class TasbeehRepository(
         scheduleAutoBackup(immediate = false)
     }
 
-    suspend fun setAutoBackupTreeUri(uri: String) {
+    suspend fun setAutoBackupTreeUri(uri: String): Boolean {
         settingsStore.setAutoBackupTreeUri(uri)
+        if (uri.isNotBlank() && autoBackupManager?.hasSafBackup(uri) == true) {
+            return true
+        }
         performAutoBackupNow()
+        return false
     }
 
     fun scheduleAutoBackup(immediate: Boolean = false) {
         if (autoBackupManager == null) return
         debouncedBackupJob?.cancel()
-        debouncedBackupJob = backupScope.launch {
+        debouncedBackupJob = appIoScope.launch {
             if (!immediate) {
                 delay(1000L)
             }
@@ -325,39 +341,50 @@ class TasbeehRepository(
 
     suspend fun importBackupJson(rawJson: String): Result<Unit> = runCatching {
         val root = JSONObject(rawJson)
-        val adhkarArr = root.optJSONArray("adhkar") ?: JSONArray()
+        val hasAppSignature = root.optString("app") == "Sebhaty"
+        val adhkarArr = root.optJSONArray("adhkar")
+        require(hasAppSignature || (adhkarArr != null && adhkarArr.length() > 0)) {
+            "Invalid Sebhaty backup file"
+        }
+
         val sessionsArr = root.optJSONArray("sessions") ?: JSONArray()
         val statsArr = root.optJSONArray("dailyStats") ?: JSONArray()
         val settingsObj = root.optJSONObject("settings")
 
         val adhkarList = buildList {
-            for (i in 0 until adhkarArr.length()) {
-                val obj = adhkarArr.getJSONObject(i)
-                add(
-                    DhikrEntity(
-                        id = obj.optLong("id", 0L),
-                        text = obj.getString("text"),
-                        targetCount = obj.optInt("targetCount", 33).coerceAtLeast(1),
-                        currentCount = obj.optInt("currentCount", 0).coerceAtLeast(0),
-                        totalCount = obj.optLong("totalCount", 0L).coerceAtLeast(0L),
-                        sortOrder = obj.optInt("sortOrder", i),
-                        isDefault = obj.optBoolean("isDefault", false),
-                        createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+            if (adhkarArr != null) {
+                for (i in 0 until adhkarArr.length()) {
+                    val obj = adhkarArr.getJSONObject(i)
+                    val text = obj.getString("text").trim()
+                    if (text.isEmpty()) continue
+                    add(
+                        DhikrEntity(
+                            id = obj.optLong("id", 0L),
+                            text = text,
+                            targetCount = obj.optInt("targetCount", 33).coerceIn(1, 100_000),
+                            currentCount = obj.optInt("currentCount", 0).coerceAtLeast(0),
+                            totalCount = obj.optLong("totalCount", 0L).coerceAtLeast(0L),
+                            sortOrder = obj.optInt("sortOrder", i),
+                            isDefault = obj.optBoolean("isDefault", false),
+                            createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                        )
                     )
-                )
+                }
             }
         }
 
         val sessionList = buildList {
             for (i in 0 until sessionsArr.length()) {
                 val obj = sessionsArr.getJSONObject(i)
+                val dateStr = obj.getString("dateStr")
+                LocalDate.parse(dateStr)
                 add(
                     SessionEntity(
                         id = obj.optLong("id", 0L),
                         dhikrId = obj.optLong("dhikrId", 1L),
                         dhikrText = obj.getString("dhikrText"),
                         count = obj.optInt("count", 0).coerceAtLeast(0),
-                        dateStr = obj.getString("dateStr"),
+                        dateStr = dateStr,
                         startedAt = obj.optLong("startedAt", System.currentTimeMillis()),
                         endedAt = obj.optLong("endedAt", System.currentTimeMillis())
                     )
@@ -368,9 +395,11 @@ class TasbeehRepository(
         val statsList = buildList {
             for (i in 0 until statsArr.length()) {
                 val obj = statsArr.getJSONObject(i)
+                val dateStr = obj.getString("dateStr")
+                LocalDate.parse(dateStr)
                 add(
                     DailyStatEntity(
-                        dateStr = obj.getString("dateStr"),
+                        dateStr = dateStr,
                         totalCount = obj.optInt("totalCount", 0).coerceAtLeast(0),
                         sessionsCount = obj.optInt("sessionsCount", 0).coerceAtLeast(0)
                     )
@@ -398,6 +427,10 @@ class TasbeehRepository(
                 val legacyHaptic = settingsObj.optBoolean("hapticEnabled", current.hapticEnabled)
                 val onEveryTap = settingsObj.optBoolean("hapticOnEveryTap", legacyHaptic)
                 val onTarget = settingsObj.optBoolean("hapticOnTargetReached", legacyHaptic)
+                val rawLat = settingsObj.optDouble("latitude", current.latitude)
+                val rawLon = settingsObj.optDouble("longitude", current.longitude)
+                val safeLat = if (rawLat.isFinite()) rawLat.coerceIn(-90.0, 90.0) else current.latitude
+                val safeLon = if (rawLon.isFinite()) rawLon.coerceIn(-180.0, 180.0) else current.longitude
                 current.copy(
                     onboardingCompleted = settingsObj.optBoolean("onboardingCompleted", current.onboardingCompleted),
                     themeMode = safeEnum(settingsObj.optString("themeMode"), current.themeMode),
@@ -414,31 +447,31 @@ class TasbeehRepository(
                     morningEnabled = settingsObj.optBoolean("morningEnabled", current.morningEnabled),
                     morningMode = safeEnum(settingsObj.optString("morningMode"), current.morningMode),
                     morningUsePrayerWindow = settingsObj.optBoolean("morningUsePrayerWindow", current.morningUsePrayerWindow),
-                    morningFixedHour = settingsObj.optInt("morningFixedHour", current.morningFixedHour),
-                    morningFixedMinute = settingsObj.optInt("morningFixedMinute", current.morningFixedMinute),
-                    morningSmartStartHour = settingsObj.optInt("morningSmartStartHour", current.morningSmartStartHour),
-                    morningSmartStartMinute = settingsObj.optInt("morningSmartStartMinute", current.morningSmartStartMinute),
-                    morningSmartEndHour = settingsObj.optInt("morningSmartEndHour", current.morningSmartEndHour),
-                    morningSmartEndMinute = settingsObj.optInt("morningSmartEndMinute", current.morningSmartEndMinute),
-                    morningSmartDelayMinutes = settingsObj.optInt("morningSmartDelayMinutes", current.morningSmartDelayMinutes),
+                    morningFixedHour = settingsObj.optInt("morningFixedHour", current.morningFixedHour).coerceIn(0, 23),
+                    morningFixedMinute = settingsObj.optInt("morningFixedMinute", current.morningFixedMinute).coerceIn(0, 59),
+                    morningSmartStartHour = settingsObj.optInt("morningSmartStartHour", current.morningSmartStartHour).coerceIn(0, 23),
+                    morningSmartStartMinute = settingsObj.optInt("morningSmartStartMinute", current.morningSmartStartMinute).coerceIn(0, 59),
+                    morningSmartEndHour = settingsObj.optInt("morningSmartEndHour", current.morningSmartEndHour).coerceIn(0, 23),
+                    morningSmartEndMinute = settingsObj.optInt("morningSmartEndMinute", current.morningSmartEndMinute).coerceIn(0, 59),
+                    morningSmartDelayMinutes = settingsObj.optInt("morningSmartDelayMinutes", current.morningSmartDelayMinutes).coerceIn(1, 60),
                     morningSoundType = safeEnum(settingsObj.optString("morningSoundType"), current.morningSoundType),
                     eveningEnabled = settingsObj.optBoolean("eveningEnabled", current.eveningEnabled),
                     eveningMode = safeEnum(settingsObj.optString("eveningMode"), current.eveningMode),
-                    eveningMinutesAfterAsr = settingsObj.optInt("eveningMinutesAfterAsr", current.eveningMinutesAfterAsr),
-                    eveningMinutesBeforeMaghrib = settingsObj.optInt("eveningMinutesBeforeMaghrib", current.eveningMinutesBeforeMaghrib),
-                    eveningSmartDelayMinutes = settingsObj.optInt("eveningSmartDelayMinutes", current.eveningSmartDelayMinutes),
+                    eveningMinutesAfterAsr = settingsObj.optInt("eveningMinutesAfterAsr", current.eveningMinutesAfterAsr).coerceIn(0, 120),
+                    eveningMinutesBeforeMaghrib = settingsObj.optInt("eveningMinutesBeforeMaghrib", current.eveningMinutesBeforeMaghrib).coerceIn(0, 120),
+                    eveningSmartDelayMinutes = settingsObj.optInt("eveningSmartDelayMinutes", current.eveningSmartDelayMinutes).coerceIn(1, 60),
                     eveningSoundType = safeEnum(settingsObj.optString("eveningSoundType"), current.eveningSoundType),
-                    maghribOffsetMinutes = settingsObj.optInt("maghribOffsetMinutes", current.maghribOffsetMinutes),
+                    maghribOffsetMinutes = settingsObj.optInt("maghribOffsetMinutes", current.maghribOffsetMinutes).coerceIn(-30, 30),
                     locationAuto = settingsObj.optBoolean("locationAuto", current.locationAuto),
-                    latitude = settingsObj.optDouble("latitude", current.latitude),
-                    longitude = settingsObj.optDouble("longitude", current.longitude),
-                    locationLabel = settingsObj.optString("locationLabel", current.locationLabel),
+                    latitude = safeLat,
+                    longitude = safeLon,
+                    locationLabel = settingsObj.optString("locationLabel", current.locationLabel).ifBlank { current.locationLabel },
                     streakReminderEnabled = settingsObj.optBoolean("streakReminderEnabled", current.streakReminderEnabled),
-                    streakReminderHour = settingsObj.optInt("streakReminderHour", current.streakReminderHour),
-                    streakReminderMinute = settingsObj.optInt("streakReminderMinute", current.streakReminderMinute),
+                    streakReminderHour = settingsObj.optInt("streakReminderHour", current.streakReminderHour).coerceIn(0, 23),
+                    streakReminderMinute = settingsObj.optInt("streakReminderMinute", current.streakReminderMinute).coerceIn(0, 59),
                     streakReminderSoundType = safeEnum(settingsObj.optString("streakReminderSoundType"), current.streakReminderSoundType),
-                    streakMinDaily = settingsObj.optInt("streakMinDaily", current.streakMinDaily),
-                    streakRestDayOfWeek = settingsObj.optInt("streakRestDayOfWeek", current.streakRestDayOfWeek),
+                    streakMinDaily = settingsObj.optInt("streakMinDaily", current.streakMinDaily).coerceIn(1, 10_000),
+                    streakRestDayOfWeek = settingsObj.optInt("streakRestDayOfWeek", current.streakRestDayOfWeek).coerceIn(0, 7),
                     autoBackupTreeUri = current.autoBackupTreeUri.ifBlank {
                         settingsObj.optString("autoBackupTreeUri", "")
                     }

@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "Sebhaty",
+  "description": "سبحتي — سبحة إلكترونية هادئة وموثوقة تعمل بدون إنترنت مع تذكيرات ذكية لأذكار الصباح والمساء والمواظبة.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

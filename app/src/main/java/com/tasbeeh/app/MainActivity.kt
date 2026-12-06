@@ -57,7 +57,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            if (event?.repeatCount == 0 && viewModel.onVolumeKeyPressed()) {
+            if (viewModel.isVolumeKeyCountingActive()) {
+                if (event?.repeatCount == 0) {
+                    viewModel.onVolumeKeyPressed()
+                }
                 return true
             }
         }

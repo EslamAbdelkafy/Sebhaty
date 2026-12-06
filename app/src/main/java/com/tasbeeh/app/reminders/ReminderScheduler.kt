@@ -134,16 +134,16 @@ object ReminderScheduler {
     }
 
     fun rescheduleAll(context: Context, settings: AppSettings) {
-        scheduleMorning(context, settings)
-        scheduleEvening(context, settings)
+        scheduleMorning(context, settings, syncService = false)
+        scheduleEvening(context, settings, syncService = false)
         scheduleStreakReminder(context, settings)
         syncUnlockServiceState(context, settings)
     }
 
-    fun scheduleMorning(context: Context, settings: AppSettings) {
+    fun scheduleMorning(context: Context, settings: AppSettings, syncService: Boolean = true) {
         cancelMorningAlarms(context)
         if (!settings.morningEnabled) {
-            if (!isEveningSmartWindowWaiting(settings)) {
+            if (syncService && !isEveningSmartWindowWaiting(settings)) {
                 SmartMorningService.stopIfRunning(context)
             }
             return
@@ -155,7 +155,7 @@ object ReminderScheduler {
         val todayStr = today.toString()
 
         if (settings.morningMode == MorningMode.FIXED) {
-            if (!isEveningSmartWindowWaiting(settings)) {
+            if (syncService && !isEveningSmartWindowWaiting(settings)) {
                 SmartMorningService.stopIfRunning(context)
             }
             val fixedTime = LocalTime.of(settings.morningFixedHour, settings.morningFixedMinute)
@@ -195,10 +195,12 @@ object ReminderScheduler {
             !now.isBefore(startToday) &&
             now.isBefore(endToday)
         ) {
-            SmartMorningService.startSafe(context)
+            if (syncService) {
+                SmartMorningService.startSafe(context)
+            }
             scheduleSmartMorningBackup(context, settings)
         } else {
-            if (!isEveningSmartWindowWaiting(settings)) {
+            if (syncService && !isEveningSmartWindowWaiting(settings)) {
                 SmartMorningService.stopIfRunning(context)
             }
             val nextStart = if (now.isBefore(startToday) && settings.lastMorningTriggeredDate != todayStr) {
@@ -252,10 +254,10 @@ object ReminderScheduler {
         }
     }
 
-    fun scheduleEvening(context: Context, settings: AppSettings) {
+    fun scheduleEvening(context: Context, settings: AppSettings, syncService: Boolean = true) {
         cancelEveningAlarms(context)
         if (!settings.eveningEnabled) {
-            if (!isMorningSmartWindowWaiting(settings)) {
+            if (syncService && !isMorningSmartWindowWaiting(settings)) {
                 SmartMorningService.stopIfRunning(context)
             }
             return
@@ -286,10 +288,12 @@ object ReminderScheduler {
                 !now.isBefore(asrToday) &&
                 now.isBefore(maghribToday)
             ) {
-                SmartMorningService.startSafe(context)
+                if (syncService) {
+                    SmartMorningService.startSafe(context)
+                }
                 scheduleSmartEveningBackup(context, settings)
             } else {
-                if (!isMorningSmartWindowWaiting(settings)) {
+                if (syncService && !isMorningSmartWindowWaiting(settings)) {
                     SmartMorningService.stopIfRunning(context)
                 }
                 val nextStart = if (now.isBefore(asrToday) && settings.lastEveningTriggeredDate != todayStr) {
@@ -308,7 +312,7 @@ object ReminderScheduler {
             return
         }
 
-        if (!isMorningSmartWindowWaiting(settings)) {
+        if (syncService && !isMorningSmartWindowWaiting(settings)) {
             SmartMorningService.stopIfRunning(context)
         }
 
@@ -456,9 +460,13 @@ object ReminderScheduler {
     ) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         if (canScheduleExactAlarms(context)) {
-            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
-        } else {
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+            try {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+                return
+            } catch (_: SecurityException) {
+                // Fall back to inexact idle-safe alarm if permission was revoked mid-call
+            }
         }
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
     }
 }

@@ -43,6 +43,18 @@ interface DhikrDao {
     @Query("UPDATE adhkar SET currentCount = 0 WHERE id = :id")
     suspend fun resetCurrentCount(id: Long)
 
+    @Query("UPDATE adhkar SET targetCount = :targetCount WHERE id = :id")
+    suspend fun updateTarget(id: Long, targetCount: Int)
+
+    @Query("UPDATE adhkar SET text = :text, targetCount = :targetCount WHERE id = :id")
+    suspend fun updateTextAndTarget(id: Long, text: String, targetCount: Int)
+
+    @Query("UPDATE adhkar SET targetCount = :targetCount, currentCount = 0 WHERE id = :id")
+    suspend fun updateTargetAndResetCurrent(id: Long, targetCount: Int)
+
+    @Query("UPDATE adhkar SET sortOrder = :sortOrder WHERE id = :id")
+    suspend fun updateSortOrder(id: Long, sortOrder: Int)
+
     @Query("DELETE FROM adhkar")
     suspend fun deleteAll()
 }

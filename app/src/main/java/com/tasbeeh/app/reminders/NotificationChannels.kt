@@ -36,7 +36,7 @@ object NotificationChannels {
             return systemSoundUri
         }
 
-        val customSoundUri = resolveRawSound("adhkar_tone")
+        val customSoundUri = resolveRawSound("adhkar_tone", "adhkar_morning_tone")
         val morningCustomSoundUri = resolveRawSound("adhkar_morning_tone", "adhkar_tone")
         val eveningCustomSoundUri = resolveRawSound("adhkar_evening_tone", "adhkar_tone")
 

@@ -23,19 +23,40 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.time.LocalDateTime
+import java.util.concurrent.atomic.AtomicBoolean
 
 class SmartMorningService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var unlockReceiver: BroadcastReceiver? = null
     private var receiverRegistered = false
+    private val handlingUnlock = AtomicBoolean(false)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         NotificationChannels.createChannels(this)
+        promoteToForeground()
+        registerUnlockReceiver()
+    }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        promoteToForeground()
+        serviceScope.launch {
+            val app = applicationContext as? TasbeehApplication ?: return@launch
+            val settings = app.settingsStore.getSettingsSync()
+            val now = LocalDateTime.now()
+            val morningWaiting = ReminderScheduler.isMorningSmartWindowWaiting(settings, now)
+            val eveningWaiting = ReminderScheduler.isEveningSmartWindowWaiting(settings, now)
+            if (!morningWaiting && !eveningWaiting) {
+                stopSelf()
+            }
+        }
+        return START_STICKY
+    }
+
+    private fun promoteToForeground() {
         val openAppIntent = PendingIntent.getActivity(
             this,
             901,
@@ -59,11 +80,6 @@ class SmartMorningService : Service() {
             0
         }
         ServiceCompat.startForeground(this, FGS_NOTIFICATION_ID, notification, fgsType)
-        registerUnlockReceiver()
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        return START_STICKY
     }
 
     private fun registerUnlockReceiver() {
@@ -86,7 +102,7 @@ class SmartMorningService : Service() {
     }
 
     private fun handleUserUnlocked() {
-        val pendingResult = goAsyncIfPossible()
+        if (!handlingUnlock.compareAndSet(false, true)) return
         serviceScope.launch {
             try {
                 val app = applicationContext as TasbeehApplication
@@ -109,13 +125,11 @@ class SmartMorningService : Service() {
                     app.settingsStore.setSmartEveningScheduledAt(triggerAt)
                 }
             } finally {
-                pendingResult?.finish()
+                handlingUnlock.set(false)
                 stopSelf()
             }
         }
     }
-
-    private fun goAsyncIfPossible(): BroadcastReceiver.PendingResult? = null
 
     override fun onDestroy() {
         if (receiverRegistered && unlockReceiver != null) {
@@ -130,13 +144,14 @@ class SmartMorningService : Service() {
     companion object {
         private const val FGS_NOTIFICATION_ID = 4001
 
-        fun startSafe(context: Context): Boolean {
+        fun startSafe(context: Context, autoFallback: Boolean = true): Boolean {
             return try {
                 val intent = Intent(context, SmartMorningService::class.java)
                 context.startForegroundService(intent)
                 true
             } catch (e: Exception) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                if (autoFallback &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                     e is ForegroundServiceStartNotAllowedException
                 ) {
                     fallbackToScheduledMode(context)
@@ -151,18 +166,23 @@ class SmartMorningService : Service() {
             }
         }
 
-        private fun fallbackToScheduledMode(context: Context) {
+        suspend fun fallbackToScheduledModeNow(context: Context) {
             val app = context.applicationContext as? TasbeehApplication ?: return
+            val current = app.settingsStore.getSettingsSync()
+            val now = LocalDateTime.now()
+            if (ReminderScheduler.isEveningSmartWindowWaiting(current, now)) {
+                app.settingsStore.setEveningMode(EveningMode.BEFORE_MAGHRIB)
+            }
+            if (ReminderScheduler.isMorningSmartWindowWaiting(current, now)) {
+                app.settingsStore.setMorningMode(MorningMode.FIXED)
+            }
+            val updated = app.settingsStore.getSettingsSync()
+            ReminderScheduler.rescheduleAll(context.applicationContext, updated)
+        }
+
+        private fun fallbackToScheduledMode(context: Context) {
             CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                val current = app.settingsStore.getSettingsSync()
-                val now = LocalDateTime.now()
-                if (ReminderScheduler.isEveningSmartWindowWaiting(current, now)) {
-                    app.settingsStore.setEveningMode(EveningMode.BEFORE_MAGHRIB)
-                } else if (ReminderScheduler.isMorningSmartWindowWaiting(current, now)) {
-                    app.settingsStore.setMorningMode(MorningMode.FIXED)
-                }
-                val updated = app.settingsStore.getSettingsSync()
-                ReminderScheduler.rescheduleAll(context.applicationContext, updated)
+                fallbackToScheduledModeNow(context)
             }
         }
     }

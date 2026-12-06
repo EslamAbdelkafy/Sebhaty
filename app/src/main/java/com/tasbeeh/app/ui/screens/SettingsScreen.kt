@@ -8,9 +8,14 @@ import android.media.RingtoneManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,22 +24,34 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.NightsStay
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,15 +60,22 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tasbeeh.app.R
 import com.tasbeeh.app.data.preferences.EveningMode
@@ -62,6 +86,7 @@ import com.tasbeeh.app.domain.EgyptGovernorates
 import com.tasbeeh.app.domain.StreakAndBadges
 import com.tasbeeh.app.domain.SunsetCalculator
 import com.tasbeeh.app.reminders.ReminderScheduler
+import com.tasbeeh.app.ui.theme.SebhatyDesign
 import com.tasbeeh.app.ui.viewmodel.MainViewModel
 import java.time.LocalDate
 import java.time.LocalTime
@@ -75,10 +100,13 @@ private enum class ActiveTimeDialog {
     STREAK_TIME
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(viewModel: MainViewModel) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val extColors = SebhatyDesign.colors
 
     var activeTimeDialog by remember { mutableStateOf<ActiveTimeDialog?>(null) }
     var showGovernorateDialog by remember { mutableStateOf(false) }
@@ -149,7 +177,9 @@ fun SettingsScreen(viewModel: MainViewModel) {
         }
     }
 
+    val today = LocalDate.now()
     val prayerTimesToday = remember(
+        today,
         settings.latitude,
         settings.longitude,
         settings.maghribOffsetMinutes
@@ -157,65 +187,83 @@ fun SettingsScreen(viewModel: MainViewModel) {
         SunsetCalculator.calculatePrayerTimes(
             latitude = settings.latitude,
             longitude = settings.longitude,
-            date = LocalDate.now(),
+            date = today,
             zoneId = ZoneId.systemDefault(),
             maghribOffsetMinutes = settings.maghribOffsetMinutes
         )
     }
-    val eveningScheduledToday = remember(
-        prayerTimesToday,
-        settings.eveningMode,
-        settings.eveningMinutesAfterAsr,
-        settings.eveningMinutesBeforeMaghrib
-    ) {
-        when (settings.eveningMode) {
-            EveningMode.AFTER_ASR -> {
-                val t = prayerTimesToday.asr.plusMinutes(settings.eveningMinutesAfterAsr.toLong())
-                if (t.isAfter(prayerTimesToday.maghrib)) prayerTimesToday.maghrib else t
+    var canExactAlarms by remember {
+        mutableStateOf(ReminderScheduler.canScheduleExactAlarms(context))
+    }
+    var ignoringBattery by remember {
+        mutableStateOf(ReminderScheduler.isIgnoringBatteryOptimizations(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canExactAlarms = ReminderScheduler.canScheduleExactAlarms(context)
+                ignoringBattery = ReminderScheduler.isIgnoringBatteryOptimizations(context)
             }
-            EveningMode.BEFORE_MAGHRIB -> {
-                val t = prayerTimesToday.maghrib.minusMinutes(settings.eveningMinutesBeforeMaghrib.toLong())
-                if (t.isBefore(prayerTimesToday.asr)) prayerTimesToday.asr else t
-            }
-            EveningMode.SMART -> prayerTimesToday.asr
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
-
-    val canExactAlarms = ReminderScheduler.canScheduleExactAlarms(context)
-    val ignoringBattery = ReminderScheduler.isIgnoringBatteryOptimizations(context)
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
             .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(vertical = 16.dp),
+        contentPadding = PaddingValues(top = 14.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Text(
-                text = "الإعدادات",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "الإعدادات",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = "تخصيص تجربة التسبيح والمظهر ومواعيد التذكير",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
         // المظهر وتجربة التسبيح
         item {
-            SettingsCard(title = "التسبيح والمظهر") {
-                Text("المظهر", style = MaterialTheme.typography.labelLarge)
-                Row(
+            SettingsCard(
+                title = "التسبيح والمظهر",
+                subtitle = "تخصيص الألوان واللمس والاهتزاز",
+                icon = Icons.Rounded.Palette,
+                iconBg = MaterialTheme.colorScheme.primaryContainer,
+                iconTint = MaterialTheme.colorScheme.primary
+            ) {
+                Text(
+                    text = "المظهر",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     ThemeMode.entries.forEach { mode ->
                         FilterChip(
                             selected = settings.themeMode == mode,
                             onClick = { viewModel.setThemeMode(mode) },
-                            label = { Text(mode.labelAr) }
+                            label = { Text(mode.labelAr) },
+                            shape = CircleShape
                         )
                     }
                 }
-                HorizontalDivider()
+                HorizontalDivider(color = extColors.cardBorder)
                 SwitchRow("الاهتزاز مع كل تسبيحة", settings.hapticOnEveryTap) {
                     viewModel.setHapticOnEveryTap(it)
                 }
@@ -245,19 +293,35 @@ fun SettingsScreen(viewModel: MainViewModel) {
 
         // تذكير أذكار الصباح
         item {
-            SettingsCard(title = "تذكير أذكار الصباح") {
+            SettingsCard(
+                title = "تذكير أذكار الصباح",
+                subtitle = "ذكي عند فتح الهاتف أو في موعد ثابت",
+                icon = Icons.Rounded.WbSunny,
+                iconBg = extColors.goldContainer,
+                iconTint = extColors.gold
+            ) {
                 SwitchRow("تفعيل تذكير الصباح", settings.morningEnabled) {
+                    if (!it && activePreviewTag == "MORNING") stopSoundPreview()
                     viewModel.setMorningEnabled(it)
                 }
                 if (settings.morningEnabled) {
-                    HorizontalDivider()
-                    Text("نمط التذكير", style = MaterialTheme.typography.labelLarge)
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    HorizontalDivider(color = extColors.cardBorder)
+                    Text(
+                        text = "نمط التذكير",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         MorningMode.entries.forEach { mode ->
                             FilterChip(
                                 selected = settings.morningMode == mode,
                                 onClick = { viewModel.setMorningMode(mode) },
-                                label = { Text(mode.labelAr) }
+                                label = { Text(mode.labelAr) },
+                                shape = CircleShape
                             )
                         }
                     }
@@ -276,10 +340,12 @@ fun SettingsScreen(viewModel: MainViewModel) {
                             viewModel.setMorningUsePrayerWindow(it)
                         }
                         if (settings.morningUsePrayerWindow) {
-                            Text(
-                                text = "الفجر اليوم (${settings.locationLabel}): ${MainViewModel.formatArabicTime(prayerTimesToday.fajr)} • الظهر: ${MainViewModel.formatArabicTime(prayerTimesToday.dhuhr)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
+                            PrayerWindowCard(
+                                locationLabel = settings.locationLabel,
+                                firstLabel = "الفجر اليوم",
+                                firstTime = MainViewModel.formatArabicTime(prayerTimesToday.fajr),
+                                secondLabel = "الظهر اليوم",
+                                secondTime = MainViewModel.formatArabicTime(prayerTimesToday.dhuhr)
                             )
                         } else {
                             TimeButtonRow(
@@ -293,21 +359,22 @@ fun SettingsScreen(viewModel: MainViewModel) {
                                 onClick = { activeTimeDialog = ActiveTimeDialog.MORNING_SMART_END }
                             )
                         }
-                        Text(
-                            text = "التأخير بعد أول فتح قفل: ${settings.morningSmartDelayMinutes} دقيقة",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Slider(
-                            value = settings.morningSmartDelayMinutes.toFloat(),
-                            onValueChange = { viewModel.setMorningSmartDelay(it.roundToInt()) },
+                        DiscreteSettingSlider(
+                            committedValue = settings.morningSmartDelayMinutes,
                             valueRange = 1f..30f,
-                            steps = 28
+                            steps = 28,
+                            labelProvider = { mins -> "التأخير بعد أول فتح قفل: $mins دقيقة" },
+                            onCommit = viewModel::setMorningSmartDelay
                         )
                     }
 
+                    HorizontalDivider(color = extColors.cardBorder)
                     SoundSelectorRow(
                         selected = settings.morningSoundType,
-                        onSelect = viewModel::setMorningSoundType,
+                        onSelect = {
+                            if (activePreviewTag == "MORNING") stopSoundPreview()
+                            viewModel.setMorningSoundType(it)
+                        },
                         testLabel = "تجربة نغمة الصباح",
                         isPlayingTest = activePreviewTag == "MORNING",
                         onTestClick = {
@@ -324,40 +391,56 @@ fun SettingsScreen(viewModel: MainViewModel) {
 
         // تذكير أذكار المساء والموقع
         item {
-            SettingsCard(title = "تذكير أذكار المساء (من العصر إلى المغرب)") {
+            SettingsCard(
+                title = "تذكير أذكار المساء",
+                subtitle = "نافذة العصر إلى المغرب حسب موقعك",
+                icon = Icons.Rounded.NightsStay,
+                iconBg = MaterialTheme.colorScheme.primaryContainer,
+                iconTint = MaterialTheme.colorScheme.primary
+            ) {
                 SwitchRow("تفعيل تذكير المساء", settings.eveningEnabled) {
+                    if (!it && activePreviewTag == "EVENING") stopSoundPreview()
                     viewModel.setEveningEnabled(it)
                 }
                 if (settings.eveningEnabled) {
-                    HorizontalDivider()
-                    Text(
-                        text = "العصر اليوم (${settings.locationLabel}): ${MainViewModel.formatArabicTime(prayerTimesToday.asr)} • المغرب: ${MainViewModel.formatArabicTime(prayerTimesToday.maghrib)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
+                    HorizontalDivider(color = extColors.cardBorder)
+
+                    PrayerWindowCard(
+                        locationLabel = settings.locationLabel,
+                        firstLabel = "العصر اليوم",
+                        firstTime = MainViewModel.formatArabicTime(prayerTimesToday.asr),
+                        secondLabel = "المغرب اليوم",
+                        secondTime = MainViewModel.formatArabicTime(prayerTimesToday.maghrib)
                     )
 
-                    Text("نمط التذكير", style = MaterialTheme.typography.labelLarge)
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "نمط التذكير",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         EveningMode.entries.forEach { mode ->
                             FilterChip(
                                 selected = settings.eveningMode == mode,
                                 onClick = { viewModel.setEveningMode(mode) },
-                                label = { Text(mode.labelAr) }
+                                label = { Text(mode.labelAr) },
+                                shape = CircleShape
                             )
                         }
                     }
 
                     when (settings.eveningMode) {
                         EveningMode.SMART -> {
-                            Text(
-                                text = "التأخير بعد أول فتح قفل: ${settings.eveningSmartDelayMinutes} دقيقة",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Slider(
-                                value = settings.eveningSmartDelayMinutes.toFloat(),
-                                onValueChange = { viewModel.setEveningSmartDelay(it.roundToInt()) },
+                            DiscreteSettingSlider(
+                                committedValue = settings.eveningSmartDelayMinutes,
                                 valueRange = 1f..30f,
-                                steps = 28
+                                steps = 28,
+                                labelProvider = { mins -> "التأخير بعد أول فتح قفل: $mins دقيقة" },
+                                onCommit = viewModel::setEveningSmartDelay
                             )
                             Text(
                                 text = "يراقب فتح الهاتف من أذان العصر، وفي حال عدم الفتح يصلك تنبيه احتياطي قبل المغرب.",
@@ -366,41 +449,44 @@ fun SettingsScreen(viewModel: MainViewModel) {
                             )
                         }
                         EveningMode.AFTER_ASR -> {
-                            Text(
-                                text = "بعد أذان العصر بـ ${settings.eveningMinutesAfterAsr} دقيقة (${MainViewModel.formatArabicTime(eveningScheduledToday)})",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Slider(
-                                value = settings.eveningMinutesAfterAsr.toFloat(),
-                                onValueChange = { viewModel.setEveningMinutesAfterAsr(it.roundToInt()) },
+                            DiscreteSettingSlider(
+                                committedValue = settings.eveningMinutesAfterAsr,
                                 valueRange = 0f..60f,
-                                steps = 11
+                                steps = 11,
+                                labelProvider = { mins ->
+                                    val candidate = prayerTimesToday.asr.plusMinutes(mins.toLong())
+                                    val clamped = if (candidate.isAfter(prayerTimesToday.maghrib)) prayerTimesToday.maghrib else candidate
+                                    "بعد أذان العصر بـ $mins دقيقة (${MainViewModel.formatArabicTime(clamped)})"
+                                },
+                                onCommit = viewModel::setEveningMinutesAfterAsr
                             )
                         }
                         EveningMode.BEFORE_MAGHRIB -> {
-                            Text(
-                                text = "قبل أذان المغرب بـ ${settings.eveningMinutesBeforeMaghrib} دقيقة (${MainViewModel.formatArabicTime(eveningScheduledToday)})",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Slider(
-                                value = settings.eveningMinutesBeforeMaghrib.toFloat(),
-                                onValueChange = { viewModel.setEveningMinutesBeforeMaghrib(it.roundToInt()) },
+                            DiscreteSettingSlider(
+                                committedValue = settings.eveningMinutesBeforeMaghrib,
                                 valueRange = 0f..60f,
-                                steps = 11
+                                steps = 11,
+                                labelProvider = { mins ->
+                                    val candidate = prayerTimesToday.maghrib.minusMinutes(mins.toLong())
+                                    val clamped = if (candidate.isBefore(prayerTimesToday.asr)) prayerTimesToday.asr else candidate
+                                    "قبل أذان المغرب بـ $mins دقيقة (${MainViewModel.formatArabicTime(clamped)})"
+                                },
+                                onCommit = viewModel::setEveningMinutesBeforeMaghrib
                             )
                         }
                     }
 
-                    Text(
-                        text = "تصحيح وقت المغرب: ${if (settings.maghribOffsetMinutes >= 0) "+" else ""}${settings.maghribOffsetMinutes} دقيقة",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Slider(
-                        value = settings.maghribOffsetMinutes.toFloat(),
-                        onValueChange = { viewModel.setMaghribOffset(it.roundToInt()) },
+                    DiscreteSettingSlider(
+                        committedValue = settings.maghribOffsetMinutes,
                         valueRange = -15f..15f,
-                        steps = 29
+                        steps = 29,
+                        labelProvider = { offset ->
+                            "تصحيح وقت المغرب: ${if (offset >= 0) "+" else ""}$offset دقيقة"
+                        },
+                        onCommit = viewModel::setMaghribOffset
                     )
+
+                    HorizontalDivider(color = extColors.cardBorder)
 
                     SwitchRow("تحديد الموقع تلقائيًا", settings.locationAuto) { checked ->
                         if (checked) {
@@ -421,14 +507,26 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     OutlinedButton(
                         onClick = { showGovernorateDialog = true },
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, extColors.cardBorder)
                     ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LocationOn,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text("اختيار المحافظة يدويًا: ${settings.locationLabel}")
                     }
 
+                    HorizontalDivider(color = extColors.cardBorder)
+
                     SoundSelectorRow(
                         selected = settings.eveningSoundType,
-                        onSelect = viewModel::setEveningSoundType,
+                        onSelect = {
+                            if (activePreviewTag == "EVENING") stopSoundPreview()
+                            viewModel.setEveningSoundType(it)
+                        },
                         testLabel = "تجربة نغمة المساء",
                         isPlayingTest = activePreviewTag == "EVENING",
                         onTestClick = {
@@ -445,7 +543,13 @@ fun SettingsScreen(viewModel: MainViewModel) {
 
         // تذكير المواظبة والـ Streak
         item {
-            SettingsCard(title = "المواظبة (Streak)") {
+            SettingsCard(
+                title = "المواظبة (Streak)",
+                subtitle = "الهدف اليومي وتذكير الحفاظ على السلسلة",
+                icon = Icons.Rounded.LocalFireDepartment,
+                iconBg = extColors.goldContainer,
+                iconTint = extColors.gold
+            ) {
                 SwitchRow("تذكير الحفاظ على السلسلة", settings.streakReminderEnabled) {
                     viewModel.setStreakReminderEnabled(it)
                 }
@@ -460,21 +564,19 @@ fun SettingsScreen(viewModel: MainViewModel) {
                         onSelect = viewModel::setStreakReminderSound
                     )
                 }
-                HorizontalDivider()
-                Text(
-                    text = "الحد الأدنى اليومي للسلسلة: ${settings.streakMinDaily} تسبيحة",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Slider(
-                    value = settings.streakMinDaily.toFloat(),
-                    onValueChange = { viewModel.setStreakMinDaily(it.roundToInt()) },
+                HorizontalDivider(color = extColors.cardBorder)
+                DiscreteSettingSlider(
+                    committedValue = settings.streakMinDaily,
                     valueRange = 10f..300f,
-                    steps = 28
+                    steps = 28,
+                    labelProvider = { minDaily -> "الحد الأدنى اليومي للسلسلة: $minDaily تسبيحة" },
+                    onCommit = viewModel::setStreakMinDaily
                 )
                 OutlinedButton(
                     onClick = { showRestDayDialog = true },
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, extColors.cardBorder)
                 ) {
                     Text("يوم الإجازة الأسبوعي: ${StreakAndBadges.arabicDayName(settings.streakRestDayOfWeek)}")
                 }
@@ -483,37 +585,36 @@ fun SettingsScreen(viewModel: MainViewModel) {
 
         // صحة التذكيرات والبطارية
         item {
-            SettingsCard(title = "اعتمادية التذكيرات في الخلفية") {
+            SettingsCard(
+                title = "اعتمادية التذكيرات في الخلفية",
+                subtitle = "ضمان وصول التذكيرات بدقة دون تأخير",
+                icon = Icons.Rounded.VerifiedUser,
+                iconBg = extColors.successContainer,
+                iconTint = extColors.success
+            ) {
                 if (!canExactAlarms) {
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = { ReminderScheduler.openExactAlarmSettings(context) },
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(14.dp)
                     ) {
                         Text("السماح بجدولة المنبهات الدقيقة")
                     }
                 } else {
-                    Text(
-                        text = "✓ إذن المنبهات الدقيقة مُفعّل",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    StatusVerifiedPill(text = "إذن المنبهات الدقيقة مُفعّل")
                 }
 
                 if (!ignoringBattery) {
                     OutlinedButton(
                         onClick = { ReminderScheduler.requestIgnoreBatteryOptimizations(context) },
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, extColors.cardBorder)
                     ) {
                         Text("استثناء التطبيق من تحسين البطارية")
                     }
                 } else {
-                    Text(
-                        text = "✓ التطبيق مستثنى من قيود البطارية",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    StatusVerifiedPill(text = "التطبيق مستثنى من قيود البطارية")
                 }
             }
         }
@@ -545,23 +646,61 @@ fun SettingsScreen(viewModel: MainViewModel) {
     if (showGovernorateDialog) {
         AlertDialog(
             onDismissRequest = { showGovernorateDialog = false },
-            title = { Text("اختر المحافظة") },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = extColors.cardSurface,
+            title = {
+                Text(
+                    text = "اختر المحافظة",
+                    fontWeight = FontWeight.Bold
+                )
+            },
             text = {
-                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     items(EgyptGovernorates.all) { gov ->
-                        Row(
+                        val isCurrent = gov.name == settings.locationLabel
+                        Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable {
                                     viewModel.setGovernorate(gov)
                                     showGovernorateDialog = false
-                                }
-                                .padding(vertical = 12.dp, horizontal = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isCurrent) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                Color.Transparent
+                            }
                         ) {
-                            Text(gov.name, style = MaterialTheme.typography.bodyLarge)
-                            if (gov.name == settings.locationLabel) {
-                                Text("✓", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 11.dp, horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = gov.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isCurrent) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                                if (isCurrent) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -577,23 +716,61 @@ fun SettingsScreen(viewModel: MainViewModel) {
         val dayOptions = listOf(0, 5, 6, 7, 1, 2, 3, 4)
         AlertDialog(
             onDismissRequest = { showRestDayDialog = false },
-            title = { Text("يوم الإجازة الأسبوعي") },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = extColors.cardSurface,
+            title = {
+                Text(
+                    text = "يوم الإجازة الأسبوعي",
+                    fontWeight = FontWeight.Bold
+                )
+            },
             text = {
-                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     items(dayOptions) { dayVal ->
-                        Row(
+                        val isCurrent = dayVal == settings.streakRestDayOfWeek
+                        Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable {
                                     viewModel.setStreakRestDay(dayVal)
                                     showRestDayDialog = false
-                                }
-                                .padding(vertical = 12.dp, horizontal = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isCurrent) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                Color.Transparent
+                            }
                         ) {
-                            Text(StreakAndBadges.arabicDayName(dayVal), style = MaterialTheme.typography.bodyLarge)
-                            if (dayVal == settings.streakRestDayOfWeek) {
-                                Text("✓", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 11.dp, horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = StreakAndBadges.arabicDayName(dayVal),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isCurrent) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                                if (isCurrent) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -609,24 +786,176 @@ fun SettingsScreen(viewModel: MainViewModel) {
 @Composable
 private fun SettingsCard(
     title: String,
+    subtitle: String,
+    icon: ImageVector,
+    iconBg: Color,
+    iconTint: Color,
     content: @Composable () -> Unit
 ) {
+    val extColors = SebhatyDesign.colors
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, extColors.cardBorder),
+        colors = CardDefaults.cardColors(containerColor = extColors.cardSurface)
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(iconBg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
             content()
+        }
+    }
+}
+
+@Composable
+private fun PrayerWindowCard(
+    locationLabel: String,
+    firstLabel: String,
+    firstTime: String,
+    secondLabel: String,
+    secondTime: String
+) {
+    val extColors = SebhatyDesign.colors
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = extColors.subtleSurface,
+        border = BorderStroke(1.dp, extColors.cardBorder)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.LocationOn,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = "مواقيت اليوم • $locationLabel",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = extColors.cardSurface
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = firstLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = firstTime,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = extColors.cardSurface
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = secondLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = secondTime,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusVerifiedPill(text: String) {
+    val extColors = SebhatyDesign.colors
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = extColors.successContainer,
+        border = BorderStroke(1.dp, extColors.success.copy(alpha = 0.25f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = null,
+                tint = extColors.success,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = extColors.success
+            )
         }
     }
 }
@@ -638,14 +967,19 @@ private fun SwitchRow(
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f)
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp)
         )
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
@@ -657,18 +991,84 @@ private fun TimeButtonRow(
     time: LocalTime,
     onClick: () -> Unit
 ) {
+    val extColors = SebhatyDesign.colors
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
-        OutlinedButton(onClick = onClick, shape = RoundedCornerShape(10.dp)) {
-            Text(MainViewModel.formatArabicTime(time))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 10.dp)
+        )
+        Surface(
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable(onClick = onClick),
+            shape = CircleShape,
+            color = extColors.subtleSurface,
+            border = BorderStroke(1.dp, extColors.cardBorder)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Schedule,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = MainViewModel.formatArabicTime(time),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
         }
     }
 }
 
+@Composable
+private fun DiscreteSettingSlider(
+    committedValue: Int,
+    valueRange: ClosedFloatingPointRange<Float>,
+    steps: Int,
+    labelProvider: (Int) -> String,
+    onCommit: (Int) -> Unit
+) {
+    var sliderValue by remember(committedValue) {
+        mutableFloatStateOf(committedValue.toFloat().coerceIn(valueRange.start, valueRange.endInclusive))
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = labelProvider(sliderValue.roundToInt()),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Slider(
+            value = sliderValue,
+            onValueChange = { sliderValue = it },
+            onValueChangeFinished = {
+                val finalInt = sliderValue.roundToInt()
+                if (finalInt != committedValue) {
+                    onCommit(finalInt)
+                }
+            },
+            valueRange = valueRange,
+            steps = steps
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SoundSelectorRow(
     selected: ReminderSoundType,
@@ -677,24 +1077,32 @@ private fun SoundSelectorRow(
     isPlayingTest: Boolean = false,
     onTestClick: (() -> Unit)? = null
 ) {
+    val extColors = SebhatyDesign.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("صوت التنبيه", style = MaterialTheme.typography.labelLarge)
-        Row(
+        Text(
+            text = "صوت التنبيه",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             ReminderSoundType.entries.forEach { sound ->
                 FilterChip(
                     selected = selected == sound,
                     onClick = { onSelect(sound) },
-                    label = { Text(sound.labelAr) }
+                    label = { Text(sound.labelAr) },
+                    shape = CircleShape
                 )
             }
         }
         if (testLabel != null && onTestClick != null && selected != ReminderSoundType.SILENT) {
             OutlinedButton(
                 onClick = onTestClick,
-                shape = RoundedCornerShape(10.dp)
+                shape = CircleShape,
+                border = BorderStroke(1.dp, extColors.cardBorder)
             ) {
                 Icon(
                     imageVector = if (isPlayingTest) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
@@ -716,6 +1124,7 @@ private fun MaterialTimePickerDialog(
     onDismiss: () -> Unit,
     onConfirm: (Int, Int) -> Unit
 ) {
+    val extColors = SebhatyDesign.colors
     val state = rememberTimePickerState(
         initialHour = initialHour,
         initialMinute = initialMinute,
@@ -723,11 +1132,18 @@ private fun MaterialTimePickerDialog(
     )
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("اختر الوقت") },
+        shape = RoundedCornerShape(24.dp),
+        containerColor = extColors.cardSurface,
+        title = {
+            Text(
+                text = "اختر الوقت",
+                fontWeight = FontWeight.Bold
+            )
+        },
         text = { TimePicker(state = state) },
         confirmButton = {
             TextButton(onClick = { onConfirm(state.hour, state.minute) }) {
-                Text("تأكيد")
+                Text("تأكيد", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {

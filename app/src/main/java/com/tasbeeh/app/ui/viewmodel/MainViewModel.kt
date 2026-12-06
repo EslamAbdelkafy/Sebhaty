@@ -36,10 +36,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import java.time.LocalDate
 import java.time.LocalTime
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -60,8 +64,9 @@ class MainViewModel(
     val dailyStats: StateFlow<List<DailyStatEntity>> = repository.observeDailyStats()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    private val _pendingDelta = MutableStateFlow(0)
-    private val _pendingDhikrId = MutableStateFlow<Long?>(null)
+    private val pendingLock = Any()
+    private val _pendingByDhikr = MutableStateFlow<Map<Long, Int>>(emptyMap())
+    private val _inFlightByDhikr = MutableStateFlow<Map<Long, Int>>(emptyMap())
     private val _sessionCount = MutableStateFlow(0)
     private val _sessionStartedAt = MutableStateFlow(0L)
     private val _isTasbeehActive = MutableStateFlow(false)
@@ -76,12 +81,11 @@ class MainViewModel(
 
     val displayedCount: StateFlow<Int> = combine(
         activeDhikr,
-        _pendingDelta,
-        _pendingDhikrId
-    ) { active, delta, pendingId ->
+        _pendingByDhikr,
+        _inFlightByDhikr
+    ) { active, pending, inFlight ->
         if (active == null) 0
-        else if (pendingId == active.id) active.currentCount + delta
-        else active.currentCount
+        else active.currentCount + (pending[active.id] ?: 0) + (inFlight[active.id] ?: 0)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     val sessionCount: StateFlow<Int> = _sessionCount
@@ -89,16 +93,30 @@ class MainViewModel(
     val streakSummary: StateFlow<StreakSummary> = combine(
         dailyStats,
         settings,
-        _pendingDelta
-    ) { stats, prefs, pending ->
-        val base = StreakAndBadges.calculateStreak(
-            stats = stats,
+        _pendingByDhikr,
+        _inFlightByDhikr
+    ) { stats, prefs, pending, inFlight ->
+        val pendingTotal = pending.values.sum() + inFlight.values.sum()
+        val today = LocalDate.now()
+        val todayStr = today.toString()
+        val adjustedStats = if (pendingTotal > 0) {
+            val hasToday = stats.any { it.dateStr == todayStr }
+            if (hasToday) {
+                stats.map {
+                    if (it.dateStr == todayStr) it.copy(totalCount = it.totalCount + pendingTotal)
+                    else it
+                }
+            } else {
+                stats + DailyStatEntity(dateStr = todayStr, totalCount = pendingTotal, sessionsCount = 0)
+            }
+        } else {
+            stats
+        }
+        StreakAndBadges.calculateStreak(
+            stats = adjustedStats,
             minDaily = prefs.streakMinDaily,
-            restDayOfWeek = prefs.streakRestDayOfWeek
-        )
-        base.copy(
-            todayTotal = base.todayTotal + pending,
-            allTimeTotal = base.allTimeTotal + pending
+            restDayOfWeek = prefs.streakRestDayOfWeek,
+            today = today
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, StreakSummary(0, 0, 0, 0L))
 
@@ -127,26 +145,35 @@ class MainViewModel(
         val currentActive = activeDhikr.value ?: return
         val currentSettings = settings.value
 
-        if (_pendingDhikrId.value != null && _pendingDhikrId.value != currentActive.id) {
-            flushPendingWritesAsync()
+        val totalUnflushedForActive: Int
+        val totalPendingAcrossAll: Int
+        synchronized(pendingLock) {
+            val updated = _pendingByDhikr.value.toMutableMap()
+            val nextForActive = (updated[currentActive.id] ?: 0) + 1
+            updated[currentActive.id] = nextForActive
+            _pendingByDhikr.value = updated
+            totalUnflushedForActive = nextForActive + (_inFlightByDhikr.value[currentActive.id] ?: 0)
+            totalPendingAcrossAll = updated.values.sum()
         }
-        _pendingDhikrId.value = currentActive.id
+
         if (_sessionStartedAt.value == 0L) {
             _sessionStartedAt.value = System.currentTimeMillis()
         }
-        _pendingDelta.value += 1
-        _sessionCount.value += 1
+        _sessionCount.update { it + 1 }
 
-        val newCount = currentActive.currentCount + _pendingDelta.value
+        val newCount = currentActive.currentCount + totalUnflushedForActive
         val targetReached = currentActive.targetCount > 0 && newCount % currentActive.targetCount == 0
 
         triggerFeedback(currentSettings, targetReached)
-        scheduleDebouncedFlush()
+        scheduleDebouncedFlush(totalPendingAcrossAll)
+    }
+
+    fun isVolumeKeyCountingActive(): Boolean {
+        return settings.value.volumeKeyCountingEnabled && _isTasbeehActive.value
     }
 
     fun onVolumeKeyPressed(): Boolean {
-        val prefs = settings.value
-        if (!prefs.volumeKeyCountingEnabled || !_isTasbeehActive.value) {
+        if (!isVolumeKeyCountingActive()) {
             return false
         }
         onTapCount()
@@ -175,6 +202,12 @@ class MainViewModel(
     }
 
     fun selectDhikr(dhikr: DhikrEntity) {
+        viewModelScope.launch {
+            selectDhikrInternal(dhikr)
+        }
+    }
+
+    private suspend fun selectDhikrInternal(dhikr: DhikrEntity) {
         val previous = activeDhikr.value
         if (previous != null && previous.id == dhikr.id) {
             // نفس الذكر: يكمل العدّ بدون تصفير
@@ -184,38 +217,36 @@ class MainViewModel(
         val capturedSessionCount = _sessionCount.value
         val capturedStart = _sessionStartedAt.value
 
-        viewModelScope.launch {
-            flushPendingLocked()
-            if (previous != null && capturedSessionCount > 0) {
-                repository.saveSessionIfNonZero(
-                    dhikrId = previous.id,
-                    dhikrText = previous.text,
-                    count = capturedSessionCount,
-                    startedAt = capturedStart
-                )
-            }
-            _sessionCount.value = 0
-            _sessionStartedAt.value = 0L
-            repository.resetDhikrCurrentCount(dhikr.id)
-            repository.setActiveDhikrId(dhikr.id)
+        flushPendingLocked()
+        if (previous != null && capturedSessionCount > 0) {
+            repository.saveSessionIfNonZero(
+                dhikrId = previous.id,
+                dhikrText = previous.text,
+                count = capturedSessionCount,
+                startedAt = capturedStart
+            )
         }
+        _sessionCount.value = 0
+        _sessionStartedAt.value = 0L
+        repository.resetDhikrCurrentCount(dhikr.id)
+        repository.setActiveDhikrId(dhikr.id)
     }
 
     fun flushPendingWritesAsync() {
         debouncedFlushJob?.cancel()
-        viewModelScope.launch(Dispatchers.IO) {
+        repository.appIoScope.launch {
             flushPendingLocked()
             repository.performAutoBackupNow()
         }
     }
 
-    private fun scheduleDebouncedFlush() {
-        if (_pendingDelta.value >= 10) {
+    private fun scheduleDebouncedFlush(totalPending: Int) {
+        if (totalPending >= 10) {
             flushPendingWritesAsync()
             return
         }
         debouncedFlushJob?.cancel()
-        debouncedFlushJob = viewModelScope.launch(Dispatchers.IO) {
+        debouncedFlushJob = repository.appIoScope.launch {
             delay(450L)
             flushPendingLocked()
         }
@@ -223,19 +254,50 @@ class MainViewModel(
 
     private suspend fun flushPendingLocked() {
         flushMutex.withLock {
-            val delta = _pendingDelta.value
-            val dhikrId = _pendingDhikrId.value
-            if (delta > 0 && dhikrId != null) {
-                _pendingDelta.value = 0
-                repository.recordCountDelta(dhikrId, delta)
+            val batch: Map<Long, Int>
+            synchronized(pendingLock) {
+                batch = _pendingByDhikr.value.filterValues { it > 0 }
+                if (batch.isEmpty()) return@withLock
+                _pendingByDhikr.value = emptyMap()
+                val nextInFlight = _inFlightByDhikr.value.toMutableMap()
+                batch.forEach { (id, delta) ->
+                    nextInFlight[id] = (nextInFlight[id] ?: 0) + delta
+                }
+                _inFlightByDhikr.value = nextInFlight
+            }
+
+            val currentSnapshot = adhkar.value.associateBy { it.id }
+            val expectedTotals = mutableMapOf<Long, Long>()
+            try {
+                batch.forEach { (dhikrId, delta) ->
+                    val prevTotal = currentSnapshot[dhikrId]?.totalCount ?: 0L
+                    expectedTotals[dhikrId] = prevTotal + delta
+                    repository.recordCountDelta(dhikrId, delta)
+                }
+                withTimeoutOrNull(300L) {
+                    adhkar.first { list ->
+                        expectedTotals.all { (id, expectedTotal) ->
+                            val item = list.firstOrNull { it.id == id }
+                            item == null || item.totalCount >= expectedTotal
+                        }
+                    }
+                }
+            } finally {
+                synchronized(pendingLock) {
+                    val nextInFlight = _inFlightByDhikr.value.toMutableMap()
+                    batch.forEach { (id, delta) ->
+                        val remaining = (nextInFlight[id] ?: 0) - delta
+                        if (remaining > 0) nextInFlight[id] = remaining else nextInFlight.remove(id)
+                    }
+                    _inFlightByDhikr.value = nextInFlight
+                }
             }
         }
     }
 
     override fun onCleared() {
+        flushPendingWritesAsync()
         super.onCleared()
-        // Flush any remaining counts synchronously on application scope isn't needed if onPause/onStop fired,
-        // but keep safety launch on IO.
     }
 
     fun selectDhikrWithTarget(dhikr: DhikrEntity, newTarget: Int) {
@@ -247,7 +309,7 @@ class MainViewModel(
         viewModelScope.launch {
             flushPendingLocked()
             if (previous != null && previous.id == dhikr.id) {
-                repository.updateDhikr(dhikr.copy(targetCount = safeTarget))
+                repository.updateDhikrTarget(dhikr.id, safeTarget)
                 return@launch
             }
             if (previous != null && capturedSessionCount > 0) {
@@ -260,7 +322,7 @@ class MainViewModel(
             }
             _sessionCount.value = 0
             _sessionStartedAt.value = 0L
-            repository.updateDhikr(dhikr.copy(targetCount = safeTarget, currentCount = 0))
+            repository.updateDhikrTargetAndResetCurrent(dhikr.id, safeTarget)
             repository.setActiveDhikrId(dhikr.id)
         }
     }
@@ -269,7 +331,7 @@ class MainViewModel(
         val active = activeDhikr.value ?: return
         val safeTarget = newTarget.coerceIn(1, 100_000)
         viewModelScope.launch {
-            repository.updateDhikr(active.copy(targetCount = safeTarget))
+            repository.updateDhikrTarget(active.id, safeTarget)
         }
     }
 
@@ -307,9 +369,12 @@ class MainViewModel(
                 runCatching {
                     val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 50)
                     tg.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
-                    viewModelScope.launch {
-                        delay(120L)
-                        tg.release()
+                    repository.appIoScope.launch {
+                        try {
+                            delay(140L)
+                        } finally {
+                            runCatching { tg.release() }
+                        }
                     }
                 }
             }
@@ -323,7 +388,7 @@ class MainViewModel(
             val newId = repository.addDhikr(text, targetCount)
             if (selectImmediately) {
                 val list = repository.getAdhkarSync()
-                list.firstOrNull { it.id == newId }?.let { selectDhikr(it) }
+                list.firstOrNull { it.id == newId }?.let { selectDhikrInternal(it) }
             }
         }
     }
@@ -331,7 +396,7 @@ class MainViewModel(
     fun updateDhikr(dhikr: DhikrEntity, newText: String, newTarget: Int) {
         if (newText.isBlank()) return
         viewModelScope.launch {
-            repository.updateDhikr(dhikr.copy(text = newText.trim(), targetCount = newTarget.coerceIn(1, 100_000)))
+            repository.updateDhikrTextAndTarget(dhikr.id, newText.trim(), newTarget.coerceIn(1, 100_000))
         }
     }
 
@@ -342,8 +407,10 @@ class MainViewModel(
             if (activeDhikr.value?.id == dhikr.id) {
                 val fallback = currentList.firstOrNull { it.id != dhikr.id }
                 if (fallback != null) {
-                    selectDhikr(fallback)
+                    selectDhikrInternal(fallback)
                 }
+            } else {
+                flushPendingLocked()
             }
             repository.deleteDhikr(dhikr)
         }
@@ -374,6 +441,12 @@ class MainViewModel(
         }
     }
 
+    private fun updateUiSettings(transform: (AppSettings) -> AppSettings) {
+        viewModelScope.launch {
+            repository.updateSettings(transform)
+        }
+    }
+
     fun updateSettingsAndReschedule(transform: (AppSettings) -> AppSettings) {
         viewModelScope.launch {
             repository.updateSettings(transform)
@@ -382,39 +455,39 @@ class MainViewModel(
         }
     }
 
-    fun setThemeMode(mode: ThemeMode) = updateSettingsAndReschedule { it.copy(themeMode = mode) }
-    fun setHapticEnabled(enabled: Boolean) = updateSettingsAndReschedule {
+    fun setThemeMode(mode: ThemeMode) = updateUiSettings { it.copy(themeMode = mode) }
+    fun setHapticEnabled(enabled: Boolean) = updateUiSettings {
         it.copy(
             hapticEnabled = enabled,
             hapticOnEveryTap = enabled,
             hapticOnTargetReached = enabled
         )
     }
-    fun setHapticOnEveryTap(enabled: Boolean) = updateSettingsAndReschedule {
+    fun setHapticOnEveryTap(enabled: Boolean) = updateUiSettings {
         it.copy(
             hapticOnEveryTap = enabled,
             hapticEnabled = enabled || it.hapticOnTargetReached
         )
     }
-    fun setHapticOnTargetReached(enabled: Boolean) = updateSettingsAndReschedule {
+    fun setHapticOnTargetReached(enabled: Boolean) = updateUiSettings {
         it.copy(
             hapticOnTargetReached = enabled,
             hapticEnabled = it.hapticOnEveryTap || enabled
         )
     }
-    fun setTasbeehFullscreen(enabled: Boolean) = updateSettingsAndReschedule {
+    fun setTasbeehFullscreen(enabled: Boolean) = updateUiSettings {
         it.copy(tasbeehFullscreen = enabled)
     }
-    fun setTasbeehStealthBlackMode(enabled: Boolean) = updateSettingsAndReschedule {
+    fun setTasbeehStealthBlackMode(enabled: Boolean) = updateUiSettings {
         it.copy(tasbeehStealthBlackMode = enabled)
     }
-    fun exitStealthBlackMode() = updateSettingsAndReschedule {
+    fun exitStealthBlackMode() = updateUiSettings {
         it.copy(tasbeehStealthBlackMode = false, tasbeehFullscreen = false)
     }
-    fun setSoundClickEnabled(enabled: Boolean) = updateSettingsAndReschedule { it.copy(soundClickEnabled = enabled) }
-    fun setVolumeKeyCounting(enabled: Boolean) = updateSettingsAndReschedule { it.copy(volumeKeyCountingEnabled = enabled) }
-    fun setEdgeGuardEnabled(enabled: Boolean) = updateSettingsAndReschedule { it.copy(edgeGuardEnabled = enabled) }
-    fun setKeepScreenOn(enabled: Boolean) = updateSettingsAndReschedule { it.copy(keepScreenOn = enabled) }
+    fun setSoundClickEnabled(enabled: Boolean) = updateUiSettings { it.copy(soundClickEnabled = enabled) }
+    fun setVolumeKeyCounting(enabled: Boolean) = updateUiSettings { it.copy(volumeKeyCountingEnabled = enabled) }
+    fun setEdgeGuardEnabled(enabled: Boolean) = updateUiSettings { it.copy(edgeGuardEnabled = enabled) }
+    fun setKeepScreenOn(enabled: Boolean) = updateUiSettings { it.copy(keepScreenOn = enabled) }
 
     fun setMorningEnabled(enabled: Boolean) = updateSettingsAndReschedule { it.copy(morningEnabled = enabled) }
     fun setMorningMode(mode: MorningMode) = updateSettingsAndReschedule { it.copy(morningMode = mode) }
@@ -503,9 +576,13 @@ class MainViewModel(
     }
 
     suspend fun restoreJsonBackup(rawJson: String): Result<Unit> {
+        debouncedFlushJob?.cancel()
         val result = repository.importBackupJson(rawJson)
         if (result.isSuccess) {
-            _pendingDelta.value = 0
+            synchronized(pendingLock) {
+                _pendingByDhikr.value = emptyMap()
+                _inFlightByDhikr.value = emptyMap()
+            }
             _sessionCount.value = 0
             _sessionStartedAt.value = 0L
             val updated = repository.getSettingsSync()
@@ -520,9 +597,13 @@ class MainViewModel(
     }
 
     suspend fun restoreFromAutoBackup(usePrevious: Boolean = false): Result<Unit> {
+        debouncedFlushJob?.cancel()
         val result = repository.restoreFromAutoBackup(usePrevious = usePrevious)
         if (result.isSuccess) {
-            _pendingDelta.value = 0
+            synchronized(pendingLock) {
+                _pendingByDhikr.value = emptyMap()
+                _inFlightByDhikr.value = emptyMap()
+            }
             _sessionCount.value = 0
             _sessionStartedAt.value = 0L
             val updated = repository.getSettingsSync()
@@ -535,20 +616,18 @@ class MainViewModel(
         return repository.getAutoBackupInfo()
     }
 
-    fun setAutoBackupFolderUri(uri: Uri?) {
-        viewModelScope.launch(Dispatchers.IO) {
-            if (uri == null) {
-                repository.setAutoBackupTreeUri("")
-                return@launch
-            }
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            runCatching {
-                app.contentResolver.takePersistableUriPermission(uri, flags)
-            }
-            flushPendingLocked()
-            repository.setAutoBackupTreeUri(uri.toString())
+    suspend fun linkAutoBackupFolder(uri: Uri?): Boolean {
+        if (uri == null) {
+            repository.setAutoBackupTreeUri("")
+            return false
         }
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching {
+            app.contentResolver.takePersistableUriPermission(uri, flags)
+        }
+        flushPendingLocked()
+        return repository.setAutoBackupTreeUri(uri.toString())
     }
 
     companion object {

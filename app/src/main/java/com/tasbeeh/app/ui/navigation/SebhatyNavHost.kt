@@ -3,15 +3,19 @@ package com.tasbeeh.app.ui.navigation
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,12 +25,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hierarchy
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -36,6 +41,7 @@ import com.tasbeeh.app.ui.screens.OnboardingScreen
 import com.tasbeeh.app.ui.screens.SettingsScreen
 import com.tasbeeh.app.ui.screens.StatsScreen
 import com.tasbeeh.app.ui.screens.TasbeehScreen
+import com.tasbeeh.app.ui.theme.SebhatyDesign
 import com.tasbeeh.app.ui.viewmodel.MainViewModel
 
 sealed class SebhatyRoute(
@@ -72,6 +78,7 @@ fun SebhatyNavHost(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val extColors = SebhatyDesign.colors
 
     val isTasbeehRoute = currentDestination?.route == SebhatyRoute.Tasbeeh.route
     val isFullscreen = isTasbeehRoute && (settings.tasbeehFullscreen || settings.tasbeehStealthBlackMode)
@@ -103,27 +110,49 @@ fun SebhatyNavHost(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             if (showBottomBar) {
-                NavigationBar {
-                    bottomNavItems.forEach { item ->
-                        val selected = currentDestination?.hierarchy?.any { it.route == item.route } == true
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                navController.navigate(item.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
+                Column {
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = extColors.cardBorder.copy(alpha = 0.85f)
+                    )
+                    NavigationBar(
+                        containerColor = extColors.cardSurface,
+                        tonalElevation = 0.dp
+                    ) {
+                        bottomNavItems.forEach { item ->
+                            val selected = currentDestination?.hierarchy?.any { it.route == item.route } == true
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = {
+                                    navController.navigate(item.route) {
+                                        popUpTo(SebhatyRoute.Tasbeeh.route) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
                                     }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
-                            icon = {
-                                item.icon?.let { Icon(it, contentDescription = item.label) }
-                            },
-                            label = { Text(item.label) }
-                        )
+                                },
+                                icon = {
+                                    item.icon?.let { Icon(it, contentDescription = item.label) }
+                                },
+                                label = {
+                                    Text(
+                                        text = item.label,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -136,6 +165,9 @@ fun SebhatyNavHost(
         ) {
             composable(SebhatyRoute.Onboarding.route) {
                 OnboardingScreen(
+                    onLocationGranted = {
+                        viewModel.setLocationAuto(true)
+                    },
                     onFinish = {
                         viewModel.completeOnboarding()
                         navController.navigate(SebhatyRoute.Tasbeeh.route) {
@@ -149,7 +181,7 @@ fun SebhatyNavHost(
                     viewModel = viewModel,
                     onOpenAdhkarPicker = {
                         navController.navigate(SebhatyRoute.Adhkar.route) {
-                            popUpTo(navController.graph.findStartDestination().id) {
+                            popUpTo(SebhatyRoute.Tasbeeh.route) {
                                 saveState = true
                             }
                             launchSingleTop = true
@@ -163,7 +195,7 @@ fun SebhatyNavHost(
                     viewModel = viewModel,
                     onDhikrSelected = {
                         navController.navigate(SebhatyRoute.Tasbeeh.route) {
-                            popUpTo(navController.graph.findStartDestination().id) {
+                            popUpTo(SebhatyRoute.Tasbeeh.route) {
                                 saveState = true
                             }
                             launchSingleTop = true

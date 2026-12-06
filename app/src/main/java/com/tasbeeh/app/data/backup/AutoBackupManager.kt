@@ -27,6 +27,12 @@ class AutoBackupManager(private val context: Context) {
             (prev.exists() && prev.length() > 0L)
     }
 
+    fun hasSafBackup(treeUriString: String): Boolean {
+        if (treeUriString.isBlank()) return false
+        return readSafTextIfConfigured(treeUriString, BACKUP_FILE_NAME) != null ||
+            readSafTextIfConfigured(treeUriString, PREV_BACKUP_FILE_NAME) != null
+    }
+
     fun saveRollingAutoBackup(jsonContent: String, treeUriString: String): Boolean {
         val bytes = jsonContent.toByteArray(Charsets.UTF_8)
         val internalSaved = writeInternalRollingBackup(bytes)
@@ -37,24 +43,24 @@ class AutoBackupManager(private val context: Context) {
     }
 
     fun readLatestAutoBackup(treeUriString: String): String? {
-        return readInternalText(BACKUP_FILE_NAME)
-            ?: readSafTextIfConfigured(treeUriString, BACKUP_FILE_NAME)
-            ?: readInternalText(PREV_BACKUP_FILE_NAME)
+        return readSafTextIfConfigured(treeUriString, BACKUP_FILE_NAME)
+            ?: readInternalText(BACKUP_FILE_NAME)
             ?: readSafTextIfConfigured(treeUriString, PREV_BACKUP_FILE_NAME)
+            ?: readInternalText(PREV_BACKUP_FILE_NAME)
     }
 
     fun readPreviousAutoBackup(treeUriString: String): String? {
-        return readInternalText(PREV_BACKUP_FILE_NAME)
-            ?: readSafTextIfConfigured(treeUriString, PREV_BACKUP_FILE_NAME)
+        return readSafTextIfConfigured(treeUriString, PREV_BACKUP_FILE_NAME)
+            ?: readInternalText(PREV_BACKUP_FILE_NAME)
     }
 
     fun getAutoBackupInfo(treeUriString: String): AutoBackupInfo {
         val latestFile = File(internalDir, BACKUP_FILE_NAME)
-        val latestText = readInternalText(BACKUP_FILE_NAME)
-            ?: readSafTextIfConfigured(treeUriString, BACKUP_FILE_NAME)
+        val latestText = readSafTextIfConfigured(treeUriString, BACKUP_FILE_NAME)
+            ?: readInternalText(BACKUP_FILE_NAME)
         val prevFile = File(internalDir, PREV_BACKUP_FILE_NAME)
-        val prevText = readInternalText(PREV_BACKUP_FILE_NAME)
-            ?: readSafTextIfConfigured(treeUriString, PREV_BACKUP_FILE_NAME)
+        val prevText = readSafTextIfConfigured(treeUriString, PREV_BACKUP_FILE_NAME)
+            ?: readInternalText(PREV_BACKUP_FILE_NAME)
 
         val hasLatest = !latestText.isNullOrBlank()
         val hasPrevious = !prevText.isNullOrBlank()

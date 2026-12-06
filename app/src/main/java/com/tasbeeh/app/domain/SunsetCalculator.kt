@@ -7,7 +7,7 @@ import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.atan
 import kotlin.math.cos
-import kotlin.math.floor
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.tan
 
@@ -35,7 +35,8 @@ object SunsetCalculator {
         maghribOffsetMinutes: Int = 0
     ): PrayerTimes {
         val dayOfYear = date.dayOfYear.toDouble()
-        val gamma = (2.0 * Math.PI / 365.0) * (dayOfYear - 1.0)
+        val daysInYear = date.lengthOfYear().toDouble()
+        val gamma = (2.0 * Math.PI / daysInYear) * (dayOfYear - 1.0)
 
         val eqTime = equationOfTimeMinutes(gamma)
         val decl = solarDeclinationRad(gamma)
@@ -80,7 +81,8 @@ object SunsetCalculator {
         offsetMinutes: Int = 0
     ): LocalTime {
         val dayOfYear = date.dayOfYear.toDouble()
-        val gamma = (2.0 * Math.PI / 365.0) * (dayOfYear - 1.0 + (18.0 - 12.0) / 24.0)
+        val daysInYear = date.lengthOfYear().toDouble()
+        val gamma = (2.0 * Math.PI / daysInYear) * (dayOfYear - 1.0 + (18.0 - 12.0) / 24.0)
 
         val eqTime = equationOfTimeMinutes(gamma)
         val decl = solarDeclinationRad(gamma)
@@ -119,9 +121,9 @@ object SunsetCalculator {
     }
 
     private fun minutesToLocalTime(rawMinutes: Double): LocalTime {
-        val normalized = ((rawMinutes % 1440.0) + 1440.0) % 1440.0
-        val hour = floor(normalized / 60.0).toInt().coerceIn(0, 23)
-        val minute = floor(normalized % 60.0).toInt().coerceIn(0, 59)
+        val totalMinutes = ((rawMinutes.roundToInt() % 1440) + 1440) % 1440
+        val hour = (totalMinutes / 60).coerceIn(0, 23)
+        val minute = (totalMinutes % 60).coerceIn(0, 59)
         return LocalTime.of(hour, minute)
     }
 }
