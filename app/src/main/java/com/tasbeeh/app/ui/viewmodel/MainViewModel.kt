@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -22,6 +23,7 @@ import com.tasbeeh.app.data.preferences.EveningMode
 import com.tasbeeh.app.data.preferences.MorningMode
 import com.tasbeeh.app.data.preferences.ReminderSoundType
 import com.tasbeeh.app.data.preferences.ThemeMode
+import com.tasbeeh.app.data.repository.LinkFolderResult
 import com.tasbeeh.app.data.repository.TasbeehRepository
 import com.tasbeeh.app.domain.BadgeItem
 import com.tasbeeh.app.domain.Governorate
@@ -41,7 +43,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -50,6 +51,29 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.util.concurrent.atomic.AtomicBoolean
 
+private data class InFlightDhikrWrite(
+    val baseTotal: Long,
+    val delta: Int
+) {
+    fun remainingFor(currentDbTotal: Long): Int {
+        val persisted = (currentDbTotal - baseTotal).coerceAtLeast(0L)
+        return (delta - persisted.toInt()).coerceAtLeast(0)
+    }
+}
+
+private data class InFlightDailyWrite(
+    val dateStr: String,
+    val baseTodayTotal: Int,
+    val delta: Int
+) {
+    fun remainingFor(stats: List<DailyStatEntity>, todayStr: String): Int {
+        if (dateStr != todayStr) return 0
+        val currentDbToday = stats.firstOrNull { it.dateStr == todayStr }?.totalCount ?: 0
+        val persisted = (currentDbToday - baseTodayTotal).coerceAtLeast(0)
+        return (delta - persisted).coerceAtLeast(0)
+    }
+}
+
 class MainViewModel(
     private val app: TasbeehApplication,
     private val repository: TasbeehRepository
@@ -57,6 +81,11 @@ class MainViewModel(
 
     val settings: StateFlow<AppSettings> = repository.observeSettings()
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+
+    val onboardingCompleted: StateFlow<Boolean?> = repository.observeSettings()
+        .map<AppSettings, Boolean?> { it.onboardingCompleted }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val adhkar: StateFlow<List<DhikrEntity>> = repository.observeAdhkar()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -69,7 +98,9 @@ class MainViewModel(
 
     private val pendingLock = Any()
     private val _pendingByDhikr = MutableStateFlow<Map<Long, Int>>(emptyMap())
-    private val _inFlightByDhikr = MutableStateFlow<Map<Long, Int>>(emptyMap())
+    private val _inFlightByDhikr = MutableStateFlow<Map<Long, InFlightDhikrWrite>>(emptyMap())
+    private val _inFlightDaily = MutableStateFlow<InFlightDailyWrite?>(null)
+    private val _sessionDhikrId = MutableStateFlow(0L)
     private val _sessionCount = MutableStateFlow(0)
     private val _sessionStartedAt = MutableStateFlow(0L)
     private val _isTasbeehActive = MutableStateFlow(false)
@@ -77,6 +108,34 @@ class MainViewModel(
     private val flushMutex = Mutex()
     private var debouncedFlushJob: Job? = null
     private val isForegroundRescheduling = AtomicBoolean(false)
+
+    private val toneLock = Any()
+    private var clickToneGenerator: ToneGenerator? = null
+    private var milestoneToneGenerator: ToneGenerator? = null
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = repository.getSettingsSync()
+            if (saved.activeSessionCount > 0 && saved.activeSessionDhikrId > 0L) {
+                synchronized(pendingLock) {
+                    val currentCount = _sessionCount.value
+                    val currentDhikr = _sessionDhikrId.value
+                    if (currentCount == 0) {
+                        _sessionDhikrId.value = saved.activeSessionDhikrId
+                        _sessionCount.value = saved.activeSessionCount
+                        _sessionStartedAt.value = saved.activeSessionStartedAt
+                    } else if (currentDhikr == saved.activeSessionDhikrId) {
+                        _sessionCount.value = currentCount + saved.activeSessionCount
+                        if (saved.activeSessionStartedAt > 0L &&
+                            (_sessionStartedAt.value == 0L || saved.activeSessionStartedAt < _sessionStartedAt.value)
+                        ) {
+                            _sessionStartedAt.value = saved.activeSessionStartedAt
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     val themeMode: StateFlow<ThemeMode> = settings
         .map { it.themeMode }
@@ -126,8 +185,13 @@ class MainViewModel(
         _pendingByDhikr,
         _inFlightByDhikr
     ) { active, pending, inFlight ->
-        if (active == null) 0
-        else active.currentCount + (pending[active.id] ?: 0) + (inFlight[active.id] ?: 0)
+        if (active == null) {
+            0
+        } else {
+            val pendingForActive = pending[active.id] ?: 0
+            val inFlightRemaining = inFlight[active.id]?.remainingFor(active.totalCount) ?: 0
+            active.currentCount + pendingForActive + inFlightRemaining
+        }
     }.distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
@@ -137,11 +201,12 @@ class MainViewModel(
         dailyStats,
         settings.map { it.streakMinDaily to it.streakRestDayOfWeek }.distinctUntilChanged(),
         _pendingByDhikr,
-        _inFlightByDhikr
-    ) { stats, (minDaily, restDay), pending, inFlight ->
-        val pendingTotal = pending.values.sum() + inFlight.values.sum()
+        _inFlightDaily
+    ) { stats, (minDaily, restDay), pending, inFlightDaily ->
         val today = LocalDate.now()
         val todayStr = today.toString()
+        val inFlightRemaining = inFlightDaily?.remainingFor(stats, todayStr) ?: 0
+        val pendingTotal = pending.values.sum() + inFlightRemaining
         val adjustedStats = if (pendingTotal > 0) {
             val hasToday = stats.any { it.dateStr == todayStr }
             if (hasToday) {
@@ -201,14 +266,23 @@ class MainViewModel(
             val nextForActive = (updated[currentActive.id] ?: 0) + 1
             updated[currentActive.id] = nextForActive
             _pendingByDhikr.value = updated
-            totalUnflushedForActive = nextForActive + (_inFlightByDhikr.value[currentActive.id] ?: 0)
-            totalPendingAcrossAll = updated.values.sum()
-        }
 
-        if (_sessionStartedAt.value == 0L) {
-            _sessionStartedAt.value = System.currentTimeMillis()
+            val inFlightRemaining = _inFlightByDhikr.value[currentActive.id]
+                ?.remainingFor(currentActive.totalCount) ?: 0
+            totalUnflushedForActive = nextForActive + inFlightRemaining
+            totalPendingAcrossAll = updated.values.sum()
+
+            if (_sessionDhikrId.value != currentActive.id) {
+                _sessionDhikrId.value = currentActive.id
+                _sessionCount.value = 1
+                _sessionStartedAt.value = System.currentTimeMillis()
+            } else {
+                if (_sessionStartedAt.value == 0L) {
+                    _sessionStartedAt.value = System.currentTimeMillis()
+                }
+                _sessionCount.value = _sessionCount.value + 1
+            }
         }
-        _sessionCount.update { it + 1 }
 
         val newCount = currentActive.currentCount + totalUnflushedForActive
         val targetReached = currentActive.targetCount > 0 && newCount % currentActive.targetCount == 0
@@ -231,22 +305,37 @@ class MainViewModel(
 
     fun resetCurrentDhikr() {
         val active = activeDhikr.value ?: return
-        val capturedSessionCount = _sessionCount.value
-        val capturedStart = _sessionStartedAt.value
 
         viewModelScope.launch {
             flushPendingLocked()
-            if (capturedSessionCount > 0) {
+            val freshActive = repository.getAdhkarSync().firstOrNull { it.id == active.id } ?: active
+            val capturedSessionCount: Int
+            val capturedStart: Long
+            val capturedDhikrId: Long
+            synchronized(pendingLock) {
+                capturedSessionCount = _sessionCount.value
+                capturedStart = _sessionStartedAt.value
+                capturedDhikrId = _sessionDhikrId.value
+                _sessionCount.value = 0
+                _sessionStartedAt.value = 0L
+                _sessionDhikrId.value = freshActive.id
+            }
+            val countToSave = when {
+                capturedSessionCount > 0 && (capturedDhikrId == 0L || capturedDhikrId == freshActive.id) ->
+                    capturedSessionCount
+                freshActive.currentCount > 0 -> freshActive.currentCount
+                else -> 0
+            }
+            if (countToSave > 0) {
                 repository.saveSessionIfNonZero(
-                    dhikrId = active.id,
-                    dhikrText = active.text,
-                    count = capturedSessionCount,
+                    dhikrId = freshActive.id,
+                    dhikrText = freshActive.text,
+                    count = countToSave,
                     startedAt = capturedStart
                 )
             }
-            _sessionCount.value = 0
-            _sessionStartedAt.value = 0L
-            repository.resetDhikrCurrentCount(active.id)
+            repository.setActiveSession(freshActive.id, 0, 0L)
+            repository.resetDhikrCurrentCount(freshActive.id)
         }
     }
 
@@ -263,22 +352,43 @@ class MainViewModel(
             return
         }
 
-        val capturedSessionCount = _sessionCount.value
-        val capturedStart = _sessionStartedAt.value
-
         flushPendingLocked()
-        if (previous != null && capturedSessionCount > 0) {
-            repository.saveSessionIfNonZero(
-                dhikrId = previous.id,
-                dhikrText = previous.text,
-                count = capturedSessionCount,
-                startedAt = capturedStart
-            )
+        val capturedSessionCount: Int
+        val capturedStart: Long
+        val capturedDhikrId: Long
+        synchronized(pendingLock) {
+            capturedSessionCount = _sessionCount.value
+            capturedStart = _sessionStartedAt.value
+            capturedDhikrId = _sessionDhikrId.value
         }
-        _sessionCount.value = 0
-        _sessionStartedAt.value = 0L
-        repository.resetDhikrCurrentCount(dhikr.id)
-        repository.setActiveDhikrId(dhikr.id)
+
+        if (previous != null) {
+            val freshPrevious = repository.getAdhkarSync().firstOrNull { it.id == previous.id } ?: previous
+            val hasActiveSessionForPrevious = capturedSessionCount > 0 &&
+                (capturedDhikrId == 0L || capturedDhikrId == freshPrevious.id)
+            if (hasActiveSessionForPrevious) {
+                repository.saveSessionIfNonZero(
+                    dhikrId = freshPrevious.id,
+                    dhikrText = freshPrevious.text,
+                    count = capturedSessionCount,
+                    startedAt = capturedStart
+                )
+                // تصفير currentCount للذكر السابق بعد حفظ جلسته لضمان اتساق العداد مع سجل الجلسات
+                repository.resetDhikrCurrentCount(freshPrevious.id)
+            }
+        }
+
+        // عدم تصفير الذكر الجديد بصمت إذا كان له currentCount سابق محفوظ دون جلسة
+        val freshTarget = repository.getAdhkarSync().firstOrNull { it.id == dhikr.id } ?: dhikr
+        val restoredCount = freshTarget.currentCount.coerceAtLeast(0)
+        val restoredStart = if (restoredCount > 0) System.currentTimeMillis() else 0L
+        synchronized(pendingLock) {
+            _sessionDhikrId.value = freshTarget.id
+            _sessionCount.value = restoredCount
+            _sessionStartedAt.value = restoredStart
+        }
+        repository.setActiveSession(freshTarget.id, restoredCount, restoredStart)
+        repository.setActiveDhikrId(freshTarget.id)
     }
 
     fun flushPendingOnlyAsync() {
@@ -310,27 +420,55 @@ class MainViewModel(
 
     private suspend fun flushPendingLocked() {
         flushMutex.withLock {
+            val dateStr = TasbeehRepository.todayDateString()
+            val dbAdhkarBefore = repository.getAdhkarSync().associateBy { it.id }
+            val dbTodayTotalBefore = repository.getTodayTotalSync(dateStr)
+
             val batch: Map<Long, Int>
+            val sessionDhikrSnapshot: Long
+            val sessionCountSnapshot: Int
+            val sessionStartSnapshot: Long
             synchronized(pendingLock) {
                 batch = _pendingByDhikr.value.filterValues { it > 0 }
-                if (batch.isEmpty()) return@withLock
-                _pendingByDhikr.value = emptyMap()
-                val nextInFlight = _inFlightByDhikr.value.toMutableMap()
-                batch.forEach { (id, delta) ->
-                    nextInFlight[id] = (nextInFlight[id] ?: 0) + delta
+                sessionDhikrSnapshot = _sessionDhikrId.value
+                sessionCountSnapshot = _sessionCount.value
+                sessionStartSnapshot = _sessionStartedAt.value
+
+                if (batch.isNotEmpty()) {
+                    _pendingByDhikr.value = emptyMap()
+                    val nextInFlight = batch.mapValues { (id, delta) ->
+                        val baseTotal = dbAdhkarBefore[id]?.totalCount ?: 0L
+                        InFlightDhikrWrite(baseTotal = baseTotal, delta = delta)
+                    }
+                    _inFlightByDhikr.value = nextInFlight
+                    val totalDelta = batch.values.sum()
+                    _inFlightDaily.value = InFlightDailyWrite(
+                        dateStr = dateStr,
+                        baseTodayTotal = dbTodayTotalBefore,
+                        delta = totalDelta
+                    )
                 }
-                _inFlightByDhikr.value = nextInFlight
             }
 
-            val currentSnapshot = adhkar.value.associateBy { it.id }
-            val expectedTotals = mutableMapOf<Long, Long>()
+            if (batch.isEmpty()) {
+                return@withLock
+            }
+
+            val expectedTotals = batch.mapValues { (dhikrId, delta) ->
+                (dbAdhkarBefore[dhikrId]?.totalCount ?: 0L) + delta
+            }
+            val expectedTodayTotal = dbTodayTotalBefore + batch.values.sum()
+
             try {
                 batch.forEach { (dhikrId, delta) ->
-                    val prevTotal = currentSnapshot[dhikrId]?.totalCount ?: 0L
-                    expectedTotals[dhikrId] = prevTotal + delta
-                    repository.recordCountDelta(dhikrId, delta)
+                    repository.recordCountDelta(dhikrId, delta, dateStr)
                 }
-                withTimeoutOrNull(300L) {
+                repository.setActiveSession(
+                    dhikrId = sessionDhikrSnapshot,
+                    count = sessionCountSnapshot,
+                    startedAt = sessionStartSnapshot
+                )
+                withTimeoutOrNull(450L) {
                     adhkar.first { list ->
                         expectedTotals.all { (id, expectedTotal) ->
                             val item = list.firstOrNull { it.id == id }
@@ -338,14 +476,16 @@ class MainViewModel(
                         }
                     }
                 }
+                withTimeoutOrNull(450L) {
+                    dailyStats.first { stats ->
+                        val todayStat = stats.firstOrNull { it.dateStr == dateStr }
+                        todayStat != null && todayStat.totalCount >= expectedTodayTotal
+                    }
+                }
             } finally {
                 synchronized(pendingLock) {
-                    val nextInFlight = _inFlightByDhikr.value.toMutableMap()
-                    batch.forEach { (id, delta) ->
-                        val remaining = (nextInFlight[id] ?: 0) - delta
-                        if (remaining > 0) nextInFlight[id] = remaining else nextInFlight.remove(id)
-                    }
-                    _inFlightByDhikr.value = nextInFlight
+                    _inFlightByDhikr.value = emptyMap()
+                    _inFlightDaily.value = null
                 }
             }
         }
@@ -353,14 +493,18 @@ class MainViewModel(
 
     override fun onCleared() {
         flushPendingWritesAsync()
+        synchronized(toneLock) {
+            runCatching { clickToneGenerator?.release() }
+            runCatching { milestoneToneGenerator?.release() }
+            clickToneGenerator = null
+            milestoneToneGenerator = null
+        }
         super.onCleared()
     }
 
     fun selectDhikrWithTarget(dhikr: DhikrEntity, newTarget: Int) {
         val safeTarget = newTarget.coerceIn(1, 100_000)
         val previous = activeDhikr.value
-        val capturedSessionCount = _sessionCount.value
-        val capturedStart = _sessionStartedAt.value
 
         viewModelScope.launch {
             flushPendingLocked()
@@ -368,18 +512,43 @@ class MainViewModel(
                 repository.updateDhikrTarget(dhikr.id, safeTarget)
                 return@launch
             }
-            if (previous != null && capturedSessionCount > 0) {
-                repository.saveSessionIfNonZero(
-                    dhikrId = previous.id,
-                    dhikrText = previous.text,
-                    count = capturedSessionCount,
-                    startedAt = capturedStart
-                )
+
+            val capturedSessionCount: Int
+            val capturedStart: Long
+            val capturedDhikrId: Long
+            synchronized(pendingLock) {
+                capturedSessionCount = _sessionCount.value
+                capturedStart = _sessionStartedAt.value
+                capturedDhikrId = _sessionDhikrId.value
             }
-            _sessionCount.value = 0
-            _sessionStartedAt.value = 0L
-            repository.updateDhikrTargetAndResetCurrent(dhikr.id, safeTarget)
-            repository.setActiveDhikrId(dhikr.id)
+
+            if (previous != null) {
+                val freshPrevious = repository.getAdhkarSync().firstOrNull { it.id == previous.id } ?: previous
+                val hasActiveSessionForPrevious = capturedSessionCount > 0 &&
+                    (capturedDhikrId == 0L || capturedDhikrId == freshPrevious.id)
+                if (hasActiveSessionForPrevious) {
+                    repository.saveSessionIfNonZero(
+                        dhikrId = freshPrevious.id,
+                        dhikrText = freshPrevious.text,
+                        count = capturedSessionCount,
+                        startedAt = capturedStart
+                    )
+                    repository.resetDhikrCurrentCount(freshPrevious.id)
+                }
+            }
+
+            // تحديث الهدف للذكر الجديد مع الحفاظ على أي currentCount محفوظ دون تصفير صامت
+            repository.updateDhikrTarget(dhikr.id, safeTarget)
+            val freshTarget = repository.getAdhkarSync().firstOrNull { it.id == dhikr.id } ?: dhikr
+            val restoredCount = freshTarget.currentCount.coerceAtLeast(0)
+            val restoredStart = if (restoredCount > 0) System.currentTimeMillis() else 0L
+            synchronized(pendingLock) {
+                _sessionDhikrId.value = freshTarget.id
+                _sessionCount.value = restoredCount
+                _sessionStartedAt.value = restoredStart
+            }
+            repository.setActiveSession(freshTarget.id, restoredCount, restoredStart)
+            repository.setActiveDhikrId(freshTarget.id)
         }
     }
 
@@ -405,20 +574,48 @@ class MainViewModel(
                 }
             }
             if (shouldPlayClick) {
-                runCatching {
-                    cachedAudioManager?.playSoundEffect(AudioManager.FX_KEY_CLICK, 0.5f)
-                }
-                if (isMilestone) {
+                val touchSoundsEnabled = runCatching {
+                    Settings.System.getInt(
+                        app.contentResolver,
+                        Settings.System.SOUND_EFFECTS_ENABLED,
+                        1
+                    ) != 0
+                }.getOrDefault(false)
+
+                if (touchSoundsEnabled) {
                     runCatching {
-                        val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 50)
-                        tg.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
-                        try {
-                            delay(140L)
-                        } finally {
-                            runCatching { tg.release() }
-                        }
+                        cachedAudioManager?.playSoundEffect(AudioManager.FX_KEY_CLICK, 0.5f)
                     }
+                } else if (cachedAudioManager?.ringerMode != AudioManager.RINGER_MODE_SILENT) {
+                    // بديل خفيف لصوت النقرة عندما تكون "أصوات اللمس" مغلقة في إعدادات النظام
+                    playClickFallbackTone()
                 }
+
+                if (isMilestone && cachedAudioManager?.ringerMode != AudioManager.RINGER_MODE_SILENT) {
+                    playMilestoneTone()
+                }
+            }
+        }
+    }
+
+    private fun playClickFallbackTone() {
+        synchronized(toneLock) {
+            runCatching {
+                val tg = clickToneGenerator ?: ToneGenerator(AudioManager.STREAM_MUSIC, 35).also {
+                    clickToneGenerator = it
+                }
+                tg.startTone(ToneGenerator.TONE_PROP_ACK, 22)
+            }
+        }
+    }
+
+    private fun playMilestoneTone() {
+        synchronized(toneLock) {
+            runCatching {
+                val tg = milestoneToneGenerator ?: ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55).also {
+                    milestoneToneGenerator = it
+                }
+                tg.startTone(ToneGenerator.TONE_PROP_BEEP, 85)
             }
         }
     }
@@ -552,8 +749,33 @@ class MainViewModel(
     fun setMorningSmartEnd(hour: Int, minute: Int) = updateSettingsAndReschedule {
         it.copy(morningSmartEndHour = hour, morningSmartEndMinute = minute, smartMorningScheduledTriggerAt = 0L)
     }
-    fun setMorningSmartDelay(minutes: Int) = updateSettingsAndReschedule {
-        it.copy(morningSmartDelayMinutes = minutes.coerceIn(1, 60))
+    fun setMorningSmartDelay(minutes: Int) {
+        val safeMinutes = minutes.coerceIn(1, 60)
+        viewModelScope.launch {
+            val before = repository.getSettingsSync()
+            val nowMillis = System.currentTimeMillis()
+            val hadFutureSmart = before.morningEnabled &&
+                before.morningMode == MorningMode.SMART &&
+                before.smartMorningScheduledTriggerAt > nowMillis
+
+            repository.updateSettings {
+                it.copy(
+                    morningSmartDelayMinutes = safeMinutes,
+                    smartMorningScheduledTriggerAt = if (hadFutureSmart) 0L else it.smartMorningScheduledTriggerAt
+                )
+            }
+            var updated = repository.getSettingsSync()
+            if (hadFutureSmart) {
+                val newTriggerAt = ReminderScheduler.scheduleSmartMorningDelay(
+                    context = app,
+                    settings = updated,
+                    delayMinutes = safeMinutes
+                )
+                repository.updateSettings { it.copy(smartMorningScheduledTriggerAt = newTriggerAt) }
+                updated = repository.getSettingsSync()
+            }
+            ReminderScheduler.rescheduleAll(app, updated)
+        }
     }
     fun setMorningSoundType(type: ReminderSoundType) = updateSettingsAndReschedule {
         it.copy(morningSoundType = type)
@@ -574,8 +796,33 @@ class MainViewModel(
     fun setEveningMinutesBeforeMaghrib(minutes: Int) = updateSettingsAndReschedule {
         it.copy(eveningMinutesBeforeMaghrib = minutes.coerceIn(0, 120))
     }
-    fun setEveningSmartDelay(minutes: Int) = updateSettingsAndReschedule {
-        it.copy(eveningSmartDelayMinutes = minutes.coerceIn(1, 60))
+    fun setEveningSmartDelay(minutes: Int) {
+        val safeMinutes = minutes.coerceIn(1, 60)
+        viewModelScope.launch {
+            val before = repository.getSettingsSync()
+            val nowMillis = System.currentTimeMillis()
+            val hadFutureSmart = before.eveningEnabled &&
+                before.eveningMode == EveningMode.SMART &&
+                before.smartEveningScheduledTriggerAt > nowMillis
+
+            repository.updateSettings {
+                it.copy(
+                    eveningSmartDelayMinutes = safeMinutes,
+                    smartEveningScheduledTriggerAt = if (hadFutureSmart) 0L else it.smartEveningScheduledTriggerAt
+                )
+            }
+            var updated = repository.getSettingsSync()
+            if (hadFutureSmart) {
+                val newTriggerAt = ReminderScheduler.scheduleSmartEveningDelay(
+                    context = app,
+                    settings = updated,
+                    delayMinutes = safeMinutes
+                )
+                repository.updateSettings { it.copy(smartEveningScheduledTriggerAt = newTriggerAt) }
+                updated = repository.getSettingsSync()
+            }
+            ReminderScheduler.rescheduleAll(app, updated)
+        }
     }
     fun setMaghribOffset(offsetMinutes: Int) = updateSettingsAndReschedule {
         it.copy(maghribOffsetMinutes = offsetMinutes.coerceIn(-30, 30))
@@ -638,9 +885,11 @@ class MainViewModel(
             synchronized(pendingLock) {
                 _pendingByDhikr.value = emptyMap()
                 _inFlightByDhikr.value = emptyMap()
+                _inFlightDaily.value = null
+                _sessionDhikrId.value = 0L
+                _sessionCount.value = 0
+                _sessionStartedAt.value = 0L
             }
-            _sessionCount.value = 0
-            _sessionStartedAt.value = 0L
             val updated = repository.getSettingsSync()
             ReminderScheduler.rescheduleAll(app, updated)
         }
@@ -659,9 +908,11 @@ class MainViewModel(
             synchronized(pendingLock) {
                 _pendingByDhikr.value = emptyMap()
                 _inFlightByDhikr.value = emptyMap()
+                _inFlightDaily.value = null
+                _sessionDhikrId.value = 0L
+                _sessionCount.value = 0
+                _sessionStartedAt.value = 0L
             }
-            _sessionCount.value = 0
-            _sessionStartedAt.value = 0L
             val updated = repository.getSettingsSync()
             ReminderScheduler.rescheduleAll(app, updated)
         }
@@ -672,10 +923,9 @@ class MainViewModel(
         return repository.getAutoBackupInfo()
     }
 
-    suspend fun linkAutoBackupFolder(uri: Uri?): Boolean {
+    suspend fun linkAutoBackupFolder(uri: Uri?): LinkFolderResult {
         if (uri == null) {
-            repository.setAutoBackupTreeUri("")
-            return false
+            return repository.setAutoBackupTreeUri("")
         }
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
             Intent.FLAG_GRANT_WRITE_URI_PERMISSION

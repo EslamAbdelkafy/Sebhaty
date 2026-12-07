@@ -6,12 +6,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tasbeeh.app.ui.navigation.SebhatyNavHost
 import com.tasbeeh.app.ui.theme.SebhatyTheme
 import com.tasbeeh.app.ui.viewmodel.MainViewModel
-import kotlinx.coroutines.runBlocking
 
 class MainActivity : ComponentActivity() {
 
@@ -24,18 +28,23 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val app = application as TasbeehApplication
-        val initialOnboardingDone = runBlocking {
-            app.settingsStore.getSettingsSync().onboardingCompleted
-        }
-
         setContent {
             val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+            val onboardingCompleted by viewModel.onboardingCompleted.collectAsStateWithLifecycle()
             SebhatyTheme(themeMode = themeMode) {
-                SebhatyNavHost(
-                    viewModel = viewModel,
-                    initialOnboardingCompleted = initialOnboardingDone
-                )
+                val resolvedOnboarding = onboardingCompleted
+                if (resolvedOnboarding == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
+                    )
+                } else {
+                    SebhatyNavHost(
+                        viewModel = viewModel,
+                        initialOnboardingCompleted = resolvedOnboarding
+                    )
+                }
             }
         }
     }

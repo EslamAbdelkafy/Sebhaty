@@ -80,6 +80,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -88,6 +89,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -237,6 +241,12 @@ fun TasbeehScreen(
 
     val density = LocalDensity.current
     val edgeGuardPx = with(density) { 24.dp.toPx() }
+    val bottomEdgeGuardPx = with(density) {
+        if (uiPrefs.tasbeehFullscreen) 32.dp.toPx() else 20.dp.toPx()
+    }
+    val interactiveGuardPaddingPx = with(density) { 8.dp.toPx() }
+    var touchAreaCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var targetButtonBounds by remember { mutableStateOf<Rect?>(null) }
 
     val target = (activeDhikr?.targetCount ?: 33).coerceAtLeast(1)
     val inCycleCount = if (count == 0) 0 else ((count - 1) % target) + 1
@@ -531,12 +541,22 @@ fun TasbeehScreen(
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .pointerInput(activeDhikr?.id, uiPrefs.edgeGuardEnabled) {
+                    .onGloballyPositioned { touchAreaCoords = it }
+                    .pointerInput(activeDhikr?.id, uiPrefs.edgeGuardEnabled, uiPrefs.tasbeehFullscreen) {
                         awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val down = awaitFirstDown(requireUnconsumed = true)
+                            val rootPos = touchAreaCoords?.takeIf { it.isAttached }?.localToRoot(down.position)
+                            val hitTargetButton = rootPos != null &&
+                                targetButtonBounds?.inflate(interactiveGuardPaddingPx)?.contains(rootPos) == true
+                            if (hitTargetButton) return@awaitEachGesture
+
                             val x = down.position.x
-                            val withinSafeArea = !uiPrefs.edgeGuardEnabled ||
-                                (x >= edgeGuardPx && x <= size.width - edgeGuardPx)
+                            val y = down.position.y
+                            val withinSafeArea = !uiPrefs.edgeGuardEnabled || (
+                                x >= edgeGuardPx &&
+                                    x <= size.width - edgeGuardPx &&
+                                    y <= size.height - bottomEdgeGuardPx
+                                )
                             if (withinSafeArea) {
                                 lastTapOffset = down.position
                                 normalTapSeq += 1
@@ -597,6 +617,7 @@ fun TasbeehScreen(
                     )
                     Surface(
                         modifier = Modifier
+                            .onGloballyPositioned { targetButtonBounds = it.boundsInRoot() }
                             .clip(CircleShape)
                             .clickable { showTargetDialog = true },
                         shape = CircleShape,
@@ -1020,6 +1041,10 @@ private fun StealthBlackTasbeehOverlay(
 
     val glowRadiusPx = with(density) { 130.dp.toPx() }
     val marginPx = with(density) { 16.dp.toPx() }
+    val stealthBottomGuardPx = with(density) { 36.dp.toPx() }
+    val exitButtonGuardPx = with(density) { 10.dp.toPx() }
+    var stealthTouchCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var exitButtonBounds by remember { mutableStateOf<Rect?>(null) }
 
     Box(
         modifier = Modifier
@@ -1029,13 +1054,23 @@ private fun StealthBlackTasbeehOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .onGloballyPositioned { stealthTouchCoords = it }
                 .onSizeChanged { stealthSize = it }
                 .pointerInput(activeDhikrId, edgeGuardEnabled) {
                     awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val down = awaitFirstDown(requireUnconsumed = true)
+                        val rootPos = stealthTouchCoords?.takeIf { it.isAttached }?.localToRoot(down.position)
+                        val hitExitButton = rootPos != null &&
+                            exitButtonBounds?.inflate(exitButtonGuardPx)?.contains(rootPos) == true
+                        if (hitExitButton) return@awaitEachGesture
+
                         val x = down.position.x
-                        val withinSafeArea = !edgeGuardEnabled ||
-                            (x >= edgeGuardPx && x <= size.width - edgeGuardPx)
+                        val y = down.position.y
+                        val withinSafeArea = !edgeGuardEnabled || (
+                            x >= edgeGuardPx &&
+                                x <= size.width - edgeGuardPx &&
+                                y <= size.height - stealthBottomGuardPx
+                            )
                         if (withinSafeArea) {
                             tapOffset = down.position
                             tapPulseSeq += 1
@@ -1114,6 +1149,7 @@ private fun StealthBlackTasbeehOverlay(
                 .align(Alignment.TopEnd)
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(12.dp)
+                .onGloballyPositioned { exitButtonBounds = it.boundsInRoot() }
         ) {
             Icon(
                 imageVector = Icons.Rounded.FullscreenExit,

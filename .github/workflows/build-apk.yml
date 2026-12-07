@@ -34,16 +34,16 @@ jobs:
             echo "SIGNING_KEYSTORE_PATH=${{ runner.temp }}/sebhaty.jks" >> "$GITHUB_ENV"
           fi
 
-      - name: Build Debug APK
+      - name: Build Release APK
         env:
           SIGNING_STORE_PASSWORD: ${{ secrets.SEBHATY_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SEBHATY_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SEBHATY_KEY_PASSWORD }}
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle assembleRelease --no-daemon --stacktrace
 
-      - name: Upload Sebhaty Debug APK
+      - name: Upload Sebhaty Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: Sebhaty-Debug-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: Sebhaty-Release-APK
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error

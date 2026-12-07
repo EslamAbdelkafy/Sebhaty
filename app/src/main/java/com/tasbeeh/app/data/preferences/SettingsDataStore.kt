@@ -91,7 +91,11 @@ data class AppSettings(
     val streakRestDayOfWeek: Int = 5, // الجمعة افتراضيًا (1=Monday .. 7=Sunday, 0=بدون)
 
     val autoBackupTreeUri: String = "",
-    val lastAutoBackupAt: Long = 0L
+    val lastAutoBackupAt: Long = 0L,
+
+    val activeSessionDhikrId: Long = 0L,
+    val activeSessionCount: Int = 0,
+    val activeSessionStartedAt: Long = 0L
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -148,6 +152,10 @@ class SettingsDataStore(private val context: Context) {
 
         val AUTO_BACKUP_TREE_URI = stringPreferencesKey("auto_backup_tree_uri")
         val LAST_AUTO_BACKUP_AT = longPreferencesKey("last_auto_backup_at")
+
+        val ACTIVE_SESSION_DHIKR_ID = longPreferencesKey("active_session_dhikr_id")
+        val ACTIVE_SESSION_COUNT = intPreferencesKey("active_session_count")
+        val ACTIVE_SESSION_STARTED_AT = longPreferencesKey("active_session_started_at")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map(::mapPreferences)
@@ -206,7 +214,11 @@ class SettingsDataStore(private val context: Context) {
         streakRestDayOfWeek = prefs[Keys.STREAK_REST_DAY] ?: 5,
 
         autoBackupTreeUri = prefs[Keys.AUTO_BACKUP_TREE_URI] ?: "",
-        lastAutoBackupAt = prefs[Keys.LAST_AUTO_BACKUP_AT] ?: 0L
+        lastAutoBackupAt = prefs[Keys.LAST_AUTO_BACKUP_AT] ?: 0L,
+
+        activeSessionDhikrId = prefs[Keys.ACTIVE_SESSION_DHIKR_ID] ?: 0L,
+        activeSessionCount = prefs[Keys.ACTIVE_SESSION_COUNT] ?: 0,
+        activeSessionStartedAt = prefs[Keys.ACTIVE_SESSION_STARTED_AT] ?: 0L
     )
 
     suspend fun getSettingsSync(): AppSettings = settingsFlow.first()
@@ -266,6 +278,10 @@ class SettingsDataStore(private val context: Context) {
 
             prefs[Keys.AUTO_BACKUP_TREE_URI] = updated.autoBackupTreeUri
             prefs[Keys.LAST_AUTO_BACKUP_AT] = updated.lastAutoBackupAt
+
+            prefs[Keys.ACTIVE_SESSION_DHIKR_ID] = updated.activeSessionDhikrId
+            prefs[Keys.ACTIVE_SESSION_COUNT] = updated.activeSessionCount.coerceAtLeast(0)
+            prefs[Keys.ACTIVE_SESSION_STARTED_AT] = if (updated.activeSessionCount > 0) updated.activeSessionStartedAt else 0L
         }
     }
 
@@ -315,6 +331,15 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setLastAutoBackupAt(timestampMillis: Long) {
         context.dataStore.edit { it[Keys.LAST_AUTO_BACKUP_AT] = timestampMillis }
+    }
+
+    suspend fun setActiveSession(dhikrId: Long, count: Int, startedAt: Long) {
+        val safeCount = count.coerceAtLeast(0)
+        context.dataStore.edit {
+            it[Keys.ACTIVE_SESSION_DHIKR_ID] = if (safeCount > 0) dhikrId else 0L
+            it[Keys.ACTIVE_SESSION_COUNT] = safeCount
+            it[Keys.ACTIVE_SESSION_STARTED_AT] = if (safeCount > 0) startedAt else 0L
+        }
     }
 
     private inline fun <reified T : Enum<T>> parseEnum(raw: String?, default: T): T {

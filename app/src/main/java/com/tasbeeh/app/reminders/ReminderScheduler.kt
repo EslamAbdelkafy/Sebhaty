@@ -9,7 +9,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
-import com.tasbeeh.app.MainActivity
 import com.tasbeeh.app.data.preferences.AppSettings
 import com.tasbeeh.app.data.preferences.EveningMode
 import com.tasbeeh.app.data.preferences.MorningMode
@@ -41,7 +40,6 @@ object ReminderScheduler {
     private const val REQ_EVENING_BACKUP = 1007
     private const val REQ_MORNING_WATCHDOG = 1008
     private const val REQ_EVENING_WATCHDOG = 1009
-    private const val REQ_ALARM_SHOW_APP = 1099
 
     private const val WINDOW_EARLY_GRACE_MINUTES = 2L
     private const val WATCHDOG_INTERVAL_MINUTES = 25L
@@ -114,14 +112,29 @@ object ReminderScheduler {
         settings: AppSettings,
         zone: ZoneId = ZoneId.systemDefault()
     ): Pair<LocalDateTime, LocalDateTime> {
-        val (startTime, endTime) = getMorningWindow(date, settings, zone)
-        val startToday = LocalDateTime.of(date, startTime)
-        val endToday = if (endTime.isAfter(startTime)) {
-            LocalDateTime.of(date, endTime)
-        } else {
-            LocalDateTime.of(date.plusDays(1), endTime)
+        val (rawStart, rawEnd) = getMorningWindow(date, settings, zone)
+        return when {
+            rawEnd.isAfter(rawStart) -> {
+                LocalDateTime.of(date, rawStart) to LocalDateTime.of(date, rawEnd)
+            }
+            rawEnd.isBefore(rawStart) -> {
+                // If the user entered inverted start/end times in custom mode, normalize them safely
+                // instead of stretching the window into the next day.
+                LocalDateTime.of(date, rawEnd) to LocalDateTime.of(date, rawStart)
+            }
+            else -> {
+                // If start == end, avoid creating a 24-hour window; bound cleanly within the same day.
+                val startDt = LocalDateTime.of(date, rawStart)
+                val maxEndOfDay = LocalDateTime.of(date, LocalTime.of(23, 59))
+                val candidateEnd = startDt.plusHours(3L)
+                val safeEnd = when {
+                    candidateEnd.isBefore(maxEndOfDay) -> candidateEnd
+                    maxEndOfDay.isAfter(startDt) -> maxEndOfDay
+                    else -> startDt.plusMinutes(30L)
+                }
+                startDt to safeEnd
+            }
         }
-        return startToday to endToday
     }
 
     fun isMorningSmartWindowWaiting(
@@ -197,8 +210,7 @@ object ReminderScheduler {
             setExactOrIdle(
                 context = context,
                 triggerAtMillis = target.atZone(zone).toInstant().toEpochMilli(),
-                pendingIntent = alarmPendingIntent(context, ACTION_MORNING_FIRE, REQ_MORNING_FIRE),
-                preferAlarmClock = false
+                pendingIntent = alarmPendingIntent(context, ACTION_MORNING_FIRE, REQ_MORNING_FIRE)
             )
             return
         }
@@ -210,8 +222,7 @@ object ReminderScheduler {
             setExactOrIdle(
                 context = context,
                 triggerAtMillis = settings.smartMorningScheduledTriggerAt,
-                pendingIntent = alarmPendingIntent(context, ACTION_MORNING_FIRE, REQ_MORNING_FIRE),
-                preferAlarmClock = true
+                pendingIntent = alarmPendingIntent(context, ACTION_MORNING_FIRE, REQ_MORNING_FIRE)
             )
             return
         }
@@ -237,14 +248,12 @@ object ReminderScheduler {
                 val (tomorrowStart, _) = getMorningWindowBounds(today.plusDays(1), settings, zone)
                 tomorrowStart
             }
-            // Use setAlarmClock when not exempted from battery optimizations so Android 12+ grants
-            // an official background FGS start exemption at Fajr/window start.
-            val needFgsExemption = !isIgnoringBatteryOptimizations(context)
+            // Use setExactAndAllowWhileIdle (never setAlarmClock) for silent window starts so no fake
+            // alarm icon appears in the status bar/lockscreen and DND is never disrupted.
             setExactOrIdle(
                 context = context,
                 triggerAtMillis = nextStart.atZone(zone).toInstant().toEpochMilli(),
-                pendingIntent = alarmPendingIntent(context, ACTION_MORNING_WINDOW_START, REQ_MORNING_WINDOW),
-                preferAlarmClock = needFgsExemption
+                pendingIntent = alarmPendingIntent(context, ACTION_MORNING_WINDOW_START, REQ_MORNING_WINDOW)
             )
         }
     }
@@ -272,8 +281,7 @@ object ReminderScheduler {
         setExactOrIdle(
             context = context,
             triggerAtMillis = triggerAt,
-            pendingIntent = alarmPendingIntent(context, ACTION_MORNING_FIRE, REQ_MORNING_FIRE),
-            preferAlarmClock = true
+            pendingIntent = alarmPendingIntent(context, ACTION_MORNING_FIRE, REQ_MORNING_FIRE)
         )
         return triggerAt
     }
@@ -289,8 +297,7 @@ object ReminderScheduler {
             setExactOrIdle(
                 context = context,
                 triggerAtMillis = nextCheck.atZone(zone).toInstant().toEpochMilli(),
-                pendingIntent = alarmPendingIntent(context, ACTION_MORNING_WATCHDOG, REQ_MORNING_WATCHDOG),
-                preferAlarmClock = false
+                pendingIntent = alarmPendingIntent(context, ACTION_MORNING_WATCHDOG, REQ_MORNING_WATCHDOG)
             )
         }
     }
@@ -310,8 +317,7 @@ object ReminderScheduler {
             setExactOrIdle(
                 context = context,
                 triggerAtMillis = backupTime.atZone(zone).toInstant().toEpochMilli(),
-                pendingIntent = alarmPendingIntent(context, ACTION_MORNING_BACKUP, REQ_MORNING_BACKUP),
-                preferAlarmClock = false
+                pendingIntent = alarmPendingIntent(context, ACTION_MORNING_BACKUP, REQ_MORNING_BACKUP)
             )
         }
     }
@@ -337,8 +343,7 @@ object ReminderScheduler {
                 setExactOrIdle(
                     context = context,
                     triggerAtMillis = settings.smartEveningScheduledTriggerAt,
-                    pendingIntent = alarmPendingIntent(context, ACTION_EVENING_FIRE, REQ_EVENING_FIRE),
-                    preferAlarmClock = true
+                    pendingIntent = alarmPendingIntent(context, ACTION_EVENING_FIRE, REQ_EVENING_FIRE)
                 )
                 return
             }
@@ -367,12 +372,10 @@ object ReminderScheduler {
                     val tomorrowTimes = getPrayerTimesForDate(tomorrow, settings, zone)
                     LocalDateTime.of(tomorrow, tomorrowTimes.asr)
                 }
-                val needFgsExemption = !isIgnoringBatteryOptimizations(context)
                 setExactOrIdle(
                     context = context,
                     triggerAtMillis = nextStart.atZone(zone).toInstant().toEpochMilli(),
-                    pendingIntent = alarmPendingIntent(context, ACTION_EVENING_WINDOW_START, REQ_EVENING_WINDOW),
-                    preferAlarmClock = needFgsExemption
+                    pendingIntent = alarmPendingIntent(context, ACTION_EVENING_WINDOW_START, REQ_EVENING_WINDOW)
                 )
             }
             return
@@ -392,8 +395,7 @@ object ReminderScheduler {
         setExactOrIdle(
             context = context,
             triggerAtMillis = targetDateTime.atZone(zone).toInstant().toEpochMilli(),
-            pendingIntent = alarmPendingIntent(context, ACTION_EVENING_FIRE, REQ_EVENING_FIRE),
-            preferAlarmClock = false
+            pendingIntent = alarmPendingIntent(context, ACTION_EVENING_FIRE, REQ_EVENING_FIRE)
         )
     }
 
@@ -420,8 +422,7 @@ object ReminderScheduler {
         setExactOrIdle(
             context = context,
             triggerAtMillis = triggerAt,
-            pendingIntent = alarmPendingIntent(context, ACTION_EVENING_FIRE, REQ_EVENING_FIRE),
-            preferAlarmClock = true
+            pendingIntent = alarmPendingIntent(context, ACTION_EVENING_FIRE, REQ_EVENING_FIRE)
         )
         return triggerAt
     }
@@ -438,8 +439,7 @@ object ReminderScheduler {
             setExactOrIdle(
                 context = context,
                 triggerAtMillis = nextCheck.atZone(zone).toInstant().toEpochMilli(),
-                pendingIntent = alarmPendingIntent(context, ACTION_EVENING_WATCHDOG, REQ_EVENING_WATCHDOG),
-                preferAlarmClock = false
+                pendingIntent = alarmPendingIntent(context, ACTION_EVENING_WATCHDOG, REQ_EVENING_WATCHDOG)
             )
         }
     }
@@ -461,8 +461,7 @@ object ReminderScheduler {
             setExactOrIdle(
                 context = context,
                 triggerAtMillis = backupTime.atZone(zone).toInstant().toEpochMilli(),
-                pendingIntent = alarmPendingIntent(context, ACTION_EVENING_BACKUP, REQ_EVENING_BACKUP),
-                preferAlarmClock = false
+                pendingIntent = alarmPendingIntent(context, ACTION_EVENING_BACKUP, REQ_EVENING_BACKUP)
             )
         }
     }
@@ -508,8 +507,7 @@ object ReminderScheduler {
         setExactOrIdle(
             context = context,
             triggerAtMillis = target.atZone(zone).toInstant().toEpochMilli(),
-            pendingIntent = alarmPendingIntent(context, ACTION_STREAK_FIRE, REQ_STREAK_FIRE),
-            preferAlarmClock = false
+            pendingIntent = alarmPendingIntent(context, ACTION_STREAK_FIRE, REQ_STREAK_FIRE)
         )
     }
 
@@ -525,8 +523,7 @@ object ReminderScheduler {
         setExactOrIdle(
             context = context,
             triggerAtMillis = target.atZone(zone).toInstant().toEpochMilli(),
-            pendingIntent = alarmPendingIntent(context, ACTION_STREAK_FIRE, REQ_STREAK_FIRE),
-            preferAlarmClock = false
+            pendingIntent = alarmPendingIntent(context, ACTION_STREAK_FIRE, REQ_STREAK_FIRE)
         )
     }
 
@@ -561,35 +558,13 @@ object ReminderScheduler {
         )
     }
 
-    private fun showAppPendingIntent(context: Context): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        return PendingIntent.getActivity(
-            context,
-            REQ_ALARM_SHOW_APP,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
-
     private fun setExactOrIdle(
         context: Context,
         triggerAtMillis: Long,
-        pendingIntent: PendingIntent,
-        preferAlarmClock: Boolean = false
+        pendingIntent: PendingIntent
     ) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         if (canScheduleExactAlarms(context)) {
-            if (preferAlarmClock) {
-                try {
-                    val info = AlarmManager.AlarmClockInfo(triggerAtMillis, showAppPendingIntent(context))
-                    am.setAlarmClock(info, pendingIntent)
-                    return
-                } catch (_: SecurityException) {
-                    // Fall through to exact/inexact alarm
-                }
-            }
             try {
                 am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
                 return

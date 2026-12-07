@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
+import android.os.Build
 import androidx.core.content.ContextCompat
 import com.tasbeeh.app.data.preferences.SettingsDataStore
 import com.tasbeeh.app.domain.EgyptGovernorates
@@ -30,15 +31,21 @@ object LocationHelper {
         val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
             ?: return false
 
-        val candidates = mutableListOf<Location>()
-        runCatching {
-            locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)?.let {
-                candidates.add(it)
+        val providers = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(LocationManager.FUSED_PROVIDER)
             }
+            add(LocationManager.GPS_PROVIDER)
+            add(LocationManager.NETWORK_PROVIDER)
+            add(LocationManager.PASSIVE_PROVIDER)
         }
-        runCatching {
-            locationManager.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER)?.let {
-                candidates.add(it)
+
+        val candidates = mutableListOf<Location>()
+        providers.forEach { provider ->
+            runCatching {
+                locationManager.getLastKnownLocation(provider)?.let {
+                    candidates.add(it)
+                }
             }
         }
 

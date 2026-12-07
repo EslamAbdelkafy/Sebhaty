@@ -1,11 +1,15 @@
 package com.tasbeeh.app.ui.screens
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -72,6 +76,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -128,7 +133,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
         activePreviewTag = null
     }
 
-    fun toggleSoundPreview(tag: String, soundType: ReminderSoundType, customRawRes: Int) {
+    fun toggleSoundPreview(tag: String, soundType: ReminderSoundType, customRawRes: Int?) {
         if (activePreviewTag == tag) {
             stopSoundPreview()
             return
@@ -137,8 +142,18 @@ fun SettingsScreen(viewModel: MainViewModel) {
         if (soundType == ReminderSoundType.SILENT) return
 
         val uri = when (soundType) {
-            ReminderSoundType.CUSTOM ->
-                Uri.parse("android.resource://${context.packageName}/$customRawRes")
+            ReminderSoundType.CUSTOM -> {
+                val resolvedResId = if (customRawRes != null && customRawRes != 0) {
+                    customRawRes
+                } else {
+                    context.resources.getIdentifier("adhkar_tone", "raw", context.packageName)
+                }
+                if (resolvedResId != 0) {
+                    Uri.parse("android.resource://${context.packageName}/$resolvedResId")
+                } else {
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                }
+            }
             ReminderSoundType.SYSTEM ->
                 RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
             ReminderSoundType.SILENT -> return
@@ -169,6 +184,31 @@ fun SettingsScreen(viewModel: MainViewModel) {
     DisposableEffect(Unit) {
         onDispose {
             stopSoundPreview()
+        }
+    }
+
+    var notificationsAllowed by remember {
+        mutableStateOf(hasNotificationPermission(context))
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notificationsAllowed = granted && NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
+
+    fun requestNotificationsIfNeeded() {
+        if (!notificationsAllowed) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                openAppNotificationSettings(context)
+            }
         }
     }
 
@@ -204,6 +244,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                notificationsAllowed = hasNotificationPermission(context)
                 canExactAlarms = ReminderScheduler.canScheduleExactAlarms(context)
                 ignoringBattery = ReminderScheduler.isIgnoringBatteryOptimizations(context)
             }
@@ -304,6 +345,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 iconTint = extColors.gold
             ) {
                 SwitchRow("تفعيل تذكير الصباح", settings.morningEnabled) {
+                    if (it) requestNotificationsIfNeeded()
                     if (!it && activePreviewTag == "MORNING") stopSoundPreview()
                     viewModel.setMorningEnabled(it)
                 }
@@ -372,6 +414,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                         SmartMorningStatusCard(
                             settings = settings,
                             today = today,
+                            notificationsAllowed = notificationsAllowed,
                             canExactAlarms = canExactAlarms,
                             ignoringBattery = ignoringBattery
                         )
@@ -408,6 +451,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 iconTint = MaterialTheme.colorScheme.primary
             ) {
                 SwitchRow("تفعيل تذكير المساء", settings.eveningEnabled) {
+                    if (it) requestNotificationsIfNeeded()
                     if (!it && activePreviewTag == "EVENING") stopSoundPreview()
                     viewModel.setEveningEnabled(it)
                 }
@@ -560,6 +604,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 iconTint = extColors.gold
             ) {
                 SwitchRow("تذكير الحفاظ على السلسلة", settings.streakReminderEnabled) {
+                    if (it) requestNotificationsIfNeeded()
+                    if (!it && activePreviewTag == "STREAK") stopSoundPreview()
                     viewModel.setStreakReminderEnabled(it)
                 }
                 if (settings.streakReminderEnabled) {
@@ -570,14 +616,40 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     )
                     SoundSelectorRow(
                         selected = settings.streakReminderSoundType,
-                        onSelect = viewModel::setStreakReminderSound
+                        onSelect = {
+                            if (activePreviewTag == "STREAK") stopSoundPreview()
+                            viewModel.setStreakReminderSound(it)
+                        },
+                        testLabel = "تجربة نغمة السلسلة",
+                        isPlayingTest = activePreviewTag == "STREAK",
+                        onTestClick = {
+                            toggleSoundPreview(
+                                tag = "STREAK",
+                                soundType = settings.streakReminderSoundType,
+                                customRawRes = null
+                            )
+                        }
                     )
                 }
                 HorizontalDivider(color = extColors.cardBorder)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(33, 50, 100, 300).forEach { preset ->
+                        FilterChip(
+                            selected = settings.streakMinDaily == preset,
+                            onClick = { viewModel.setStreakMinDaily(preset) },
+                            label = { Text("$preset") },
+                            shape = CircleShape
+                        )
+                    }
+                }
                 DiscreteSettingSlider(
                     committedValue = settings.streakMinDaily,
                     valueRange = 10f..300f,
-                    steps = 28,
+                    steps = 0,
                     labelProvider = { minDaily -> "الحد الأدنى اليومي للسلسلة: $minDaily تسبيحة" },
                     onCommit = viewModel::setStreakMinDaily
                 )
@@ -601,6 +673,18 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 iconBg = extColors.successContainer,
                 iconTint = extColors.success
             ) {
+                if (!notificationsAllowed) {
+                    FilledTonalButton(
+                        onClick = { requestNotificationsIfNeeded() },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("السماح بإظهار الإشعارات")
+                    }
+                } else {
+                    StatusVerifiedPill(text = "إذن الإشعارات مُفعّل")
+                }
+
                 if (!canExactAlarms) {
                     FilledTonalButton(
                         onClick = { ReminderScheduler.openExactAlarmSettings(context) },
@@ -1167,6 +1251,7 @@ private fun MaterialTimePickerDialog(
 private fun SmartMorningStatusCard(
     settings: AppSettings,
     today: LocalDate,
+    notificationsAllowed: Boolean,
     canExactAlarms: Boolean,
     ignoringBattery: Boolean
 ) {
@@ -1232,14 +1317,34 @@ private fun SmartMorningStatusCard(
                 fontWeight = FontWeight.SemiBold,
                 color = contentColor
             )
-            if (!canExactAlarms || !ignoringBattery) {
+            if (!notificationsAllowed || !canExactAlarms || !ignoringBattery) {
                 Text(
-                    text = "لضمان عمل التذكير بدقة بعد استيقاظك، يُنصح بتفعيل «المنبهات الدقيقة» و«استثناء البطارية» من القسم السفلي.",
+                    text = "لضمان وصول التذكير بدقة بعد استيقاظك، يُنصح بتفعيل «الإشعارات» و«المنبهات الدقيقة» و«استثناء البطارية» من القسم السفلي.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
     }
+}
+
+private fun hasNotificationPermission(context: Context): Boolean {
+    val runtimeGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    } else {
+        true
+    }
+    return runtimeGranted && NotificationManagerCompat.from(context).areNotificationsEnabled()
+}
+
+private fun openAppNotificationSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }
 }
 

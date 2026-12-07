@@ -45,8 +45,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            if (hasCustomSigning) {
-                signingConfig = signingConfigs.getByName("persistent")
+            signingConfig = if (hasCustomSigning) {
+                signingConfigs.getByName("persistent")
+            } else {
+                signingConfigs.getByName("debug")
             }
         }
         debug {

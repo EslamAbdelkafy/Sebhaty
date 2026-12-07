@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.tasbeeh.app.MainActivity
 import com.tasbeeh.app.R
@@ -186,13 +187,15 @@ class AlarmReceiver : BroadcastReceiver() {
                     } else {
                         settings.morningSoundType.channelId
                     }
-                    showNotification(
+                    val shown = showNotification(
                         context = context,
                         notificationId = NOTIF_ID_MORNING,
                         channelId = morningChannelId,
                         bodyText = body
                     )
-                    app.settingsStore.setLastMorningTriggeredDate(todayStr)
+                    if (shown) {
+                        app.settingsStore.setLastMorningTriggeredDate(todayStr)
+                    }
                     app.settingsStore.setSmartMorningScheduledAt(0L)
                 }
                 val refreshed = app.settingsStore.getSettingsSync()
@@ -218,13 +221,15 @@ class AlarmReceiver : BroadcastReceiver() {
                     } else {
                         settings.eveningSoundType.channelId
                     }
-                    showNotification(
+                    val shown = showNotification(
                         context = context,
                         notificationId = NOTIF_ID_EVENING,
                         channelId = eveningChannelId,
                         bodyText = body
                     )
-                    app.settingsStore.setLastEveningTriggeredDate(todayStr)
+                    if (shown) {
+                        app.settingsStore.setLastEveningTriggeredDate(todayStr)
+                    }
                     app.settingsStore.setSmartEveningScheduledAt(0L)
                 }
                 val refreshed = app.settingsStore.getSettingsSync()
@@ -248,17 +253,21 @@ class AlarmReceiver : BroadcastReceiver() {
             notificationId: Int,
             channelId: String,
             bodyText: String
-        ) {
+        ): Boolean {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val granted = ContextCompat.checkSelfPermission(
                     context,
                     Manifest.permission.POST_NOTIFICATIONS
                 ) == PackageManager.PERMISSION_GRANTED
-                if (!granted) return
+                if (!granted) return false
+            }
+
+            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+                return false
             }
 
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                ?: return
+                ?: return false
 
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -282,7 +291,10 @@ class AlarmReceiver : BroadcastReceiver() {
                 builder.setSilent(true)
             }
 
-            manager.notify(notificationId, builder.build())
+            return runCatching {
+                manager.notify(notificationId, builder.build())
+                true
+            }.getOrDefault(false)
         }
     }
 }

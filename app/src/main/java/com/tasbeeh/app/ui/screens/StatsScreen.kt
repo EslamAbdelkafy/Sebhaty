@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.TableChart
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -167,17 +168,23 @@ fun StatsScreen(viewModel: MainViewModel) {
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val existingBackupFound = withContext(Dispatchers.IO) {
+                val linkResult = withContext(Dispatchers.IO) {
                     viewModel.linkAutoBackupFolder(uri)
                 }
                 autoBackupInfo = withContext(Dispatchers.IO) {
                     viewModel.getAutoBackupInfo()
                 }
-                if (existingBackupFound) {
-                    showAutoRestoreConfirm = true
-                    snackbarHostState.showSnackbar("تم العثور على نسخة احتياطية محفوظة في هذا المجلد — يمكنك استعادتها الآن")
-                } else {
-                    snackbarHostState.showSnackbar("تم ربط مجلد النسخ التلقائي وتفعيل الاحتفاظ بآخر نسختين")
+                when {
+                    !linkResult.linked -> {
+                        snackbarHostState.showSnackbar("تعذر ربط المجلد أو الكتابة فيه — جرّب اختيار مجلد آخر")
+                    }
+                    linkResult.existingBackupFound -> {
+                        showAutoRestoreConfirm = true
+                        snackbarHostState.showSnackbar("تم العثور على نسخة احتياطية محفوظة في هذا المجلد — يمكنك استعادتها الآن")
+                    }
+                    else -> {
+                        snackbarHostState.showSnackbar("تم ربط مجلد النسخ التلقائي وتفعيل الاحتفاظ بآخر نسختين")
+                    }
                 }
             }
         }
@@ -576,7 +583,9 @@ fun StatsScreen(viewModel: MainViewModel) {
 
             // التصدير والنسخ الاحتياطي
             item {
-                val isSafLinked = settings.autoBackupTreeUri.isNotBlank()
+                val isSafConfigured = settings.autoBackupTreeUri.isNotBlank()
+                val isSafHealthy = isSafConfigured && autoBackupInfo.isSafAccessible
+                val isSafBroken = isSafConfigured && !autoBackupInfo.isSafAccessible
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(22.dp),
@@ -599,26 +608,45 @@ fun StatsScreen(viewModel: MainViewModel) {
                             )
                             Surface(
                                 shape = CircleShape,
-                                color = if (isSafLinked) extColors.successContainer else extColors.subtleSurface
+                                color = when {
+                                    isSafHealthy -> extColors.successContainer
+                                    isSafBroken -> MaterialTheme.colorScheme.errorContainer
+                                    else -> extColors.subtleSurface
+                                }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    if (isSafLinked) {
+                                    if (isSafHealthy) {
                                         Icon(
                                             imageVector = Icons.Rounded.CloudDone,
                                             contentDescription = null,
                                             tint = extColors.success,
                                             modifier = Modifier.size(14.dp)
                                         )
+                                    } else if (isSafBroken) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Warning,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(14.dp)
+                                        )
                                     }
                                     Text(
-                                        text = if (isSafLinked) "مرتبط بمجلد" else "حفظ داخلي",
+                                        text = when {
+                                            isSafHealthy -> "مرتبط بمجلد"
+                                            isSafBroken -> "تعذر الوصول للمجلد"
+                                            else -> "حفظ داخلي"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (isSafLinked) extColors.success else MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = when {
+                                            isSafHealthy -> extColors.success
+                                            isSafBroken -> MaterialTheme.colorScheme.onErrorContainer
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
                                     )
                                 }
                             }
@@ -634,15 +662,43 @@ fun StatsScreen(viewModel: MainViewModel) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        Text(
-                            text = if (isSafLinked) {
-                                "تُحفظ النسخ في مجلد على الهاتف وتبقى آمنة حتى بعد حذف التطبيق."
-                            } else {
-                                "تُحفظ حاليًا داخل التطبيق — يمكنك ربط مجلد على الهاتف لتبقى بعد الحذف."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isSafLinked) extColors.success else MaterialTheme.colorScheme.primary
-                        )
+                        if (isSafBroken) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Warning,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = autoBackupInfo.safErrorMessage
+                                            ?: "تعذر الوصول لمجلد الحفظ الخارجي — اضغط «مجلد الحفظ» لإعادة ربطه.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = if (isSafHealthy) {
+                                    "تُحفظ النسخ في مجلد على الهاتف وتبقى آمنة حتى بعد حذف التطبيق."
+                                } else {
+                                    "تُحفظ حاليًا داخل التطبيق — يمكنك ربط مجلد على الهاتف لتبقى بعد الحذف."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isSafHealthy) extColors.success else MaterialTheme.colorScheme.primary
+                            )
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),

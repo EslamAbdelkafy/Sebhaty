@@ -6,6 +6,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.net.Uri
+import com.tasbeeh.app.R
 
 object NotificationChannels {
     const val CHANNEL_CUSTOM = "adhkar_custom"
@@ -26,19 +27,18 @@ object NotificationChannels {
 
         val systemSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
 
-        fun resolveRawSound(vararg rawNames: String): Uri? {
-            for (name in rawNames) {
-                val resId = context.resources.getIdentifier(name, "raw", context.packageName)
-                if (resId != 0) {
-                    return Uri.parse("android.resource://${context.packageName}/$resId")
-                }
+        fun resolveOptionalRawSound(rawName: String): Uri? {
+            val resId = context.resources.getIdentifier(rawName, "raw", context.packageName)
+            return if (resId != 0) {
+                Uri.parse("android.resource://${context.packageName}/$resId")
+            } else {
+                systemSoundUri
             }
-            return systemSoundUri
         }
 
-        val customSoundUri = resolveRawSound("adhkar_tone", "adhkar_morning_tone")
-        val morningCustomSoundUri = resolveRawSound("adhkar_morning_tone", "adhkar_tone")
-        val eveningCustomSoundUri = resolveRawSound("adhkar_evening_tone", "adhkar_tone")
+        val customSoundUri = resolveOptionalRawSound("adhkar_tone")
+        val morningCustomSoundUri = Uri.parse("android.resource://${context.packageName}/${R.raw.adhkar_morning_tone}")
+        val eveningCustomSoundUri = Uri.parse("android.resource://${context.packageName}/${R.raw.adhkar_evening_tone}")
 
         val customChannel = NotificationChannel(
             CHANNEL_CUSTOM,

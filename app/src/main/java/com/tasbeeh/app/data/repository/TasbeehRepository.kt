@@ -159,6 +159,10 @@ class TasbeehRepository(
         scheduleAutoBackup(immediate = false)
     }
 
+    suspend fun setActiveSession(dhikrId: Long, count: Int, startedAt: Long) {
+        settingsStore.setActiveSession(dhikrId, count, startedAt)
+    }
+
     suspend fun setOnboardingCompleted(completed: Boolean) {
         settingsStore.setOnboardingCompleted(completed)
     }
@@ -168,13 +172,21 @@ class TasbeehRepository(
         scheduleAutoBackup(immediate = false)
     }
 
-    suspend fun setAutoBackupTreeUri(uri: String): Boolean {
-        settingsStore.setAutoBackupTreeUri(uri)
-        if (uri.isNotBlank() && autoBackupManager?.hasSafBackup(uri) == true) {
-            return true
+    suspend fun setAutoBackupTreeUri(uri: String): LinkFolderResult {
+        if (uri.isBlank()) {
+            settingsStore.setAutoBackupTreeUri("")
+            return LinkFolderResult(linked = false, existingBackupFound = false)
         }
-        performAutoBackupNow()
-        return false
+        val manager = autoBackupManager
+        if (manager == null || !manager.hasPersistedSafPermission(uri) || !manager.canAccessSafTree(uri)) {
+            return LinkFolderResult(linked = false, existingBackupFound = false)
+        }
+        settingsStore.setAutoBackupTreeUri(uri)
+        if (manager.hasSafBackup(uri)) {
+            return LinkFolderResult(linked = true, existingBackupFound = true)
+        }
+        val saved = performAutoBackupNow()
+        return LinkFolderResult(linked = saved, existingBackupFound = false)
     }
 
     fun scheduleAutoBackup(immediate: Boolean = false) {
@@ -193,11 +205,11 @@ class TasbeehRepository(
         return backupMutex.withLock {
             val json = exportBackupJson(pretty = false)
             val treeUri = settingsStore.getSettingsSync().autoBackupTreeUri
-            val saved = manager.saveRollingAutoBackup(json, treeUri)
-            if (saved) {
+            val result = manager.saveRollingAutoBackup(json, treeUri)
+            if (result.internalSaved) {
                 settingsStore.setLastAutoBackupAt(System.currentTimeMillis())
             }
-            saved
+            result.fullySucceeded
         }
     }
 
@@ -234,12 +246,24 @@ class TasbeehRepository(
         sb.append('\uFEFF')
         sb.appendLine("ID,Dhikr,Count,Date,StartedAt,EndedAt")
         sessions.forEach { s ->
-            val escapedText = "\"${s.dhikrText.replace("\"", "\"\"")}\""
+            val escapedText = sanitizeCsvCell(s.dhikrText)
             val startFormatted = formatter.format(Instant.ofEpochMilli(s.startedAt))
             val endFormatted = formatter.format(Instant.ofEpochMilli(s.endedAt))
             sb.appendLine("${s.id},$escapedText,${s.count},${s.dateStr},$startFormatted,$endFormatted")
         }
         return sb.toString()
+    }
+
+    private fun sanitizeCsvCell(raw: String): String {
+        val singleLine = raw
+            .replace("\r\n", " ")
+            .replace('\r', ' ')
+            .replace('\n', ' ')
+        val trimmedLeading = singleLine.trimStart()
+        val needsFormulaGuard = trimmedLeading.isNotEmpty() &&
+            trimmedLeading[0] in charArrayOf('=', '+', '-', '@', '\t')
+        val safeValue = if (needsFormulaGuard) "'$singleLine" else singleLine
+        return "\"${safeValue.replace("\"", "\"\"")}\""
     }
 
     suspend fun exportBackupJson(pretty: Boolean = true): String {
@@ -472,9 +496,21 @@ class TasbeehRepository(
                     streakReminderSoundType = safeEnum(settingsObj.optString("streakReminderSoundType"), current.streakReminderSoundType),
                     streakMinDaily = settingsObj.optInt("streakMinDaily", current.streakMinDaily).coerceIn(1, 10_000),
                     streakRestDayOfWeek = settingsObj.optInt("streakRestDayOfWeek", current.streakRestDayOfWeek).coerceIn(0, 7),
-                    autoBackupTreeUri = current.autoBackupTreeUri.ifBlank {
-                        settingsObj.optString("autoBackupTreeUri", "")
-                    }
+                    autoBackupTreeUri = run {
+                        val importedUri = settingsObj.optString("autoBackupTreeUri", "")
+                        when {
+                            current.autoBackupTreeUri.isNotBlank() &&
+                                autoBackupManager?.hasPersistedSafPermission(current.autoBackupTreeUri) == true ->
+                                current.autoBackupTreeUri
+                            importedUri.isNotBlank() &&
+                                autoBackupManager?.hasPersistedSafPermission(importedUri) == true ->
+                                importedUri
+                            else -> ""
+                        }
+                    },
+                    activeSessionDhikrId = 0L,
+                    activeSessionCount = 0,
+                    activeSessionStartedAt = 0L
                 )
             }
         }
@@ -490,3 +526,8 @@ class TasbeehRepository(
         fun todayDateString(): String = LocalDate.now().toString()
     }
 }
+
+data class LinkFolderResult(
+    val linked: Boolean,
+    val existingBackupFound: Boolean
+)

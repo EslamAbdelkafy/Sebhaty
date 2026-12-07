@@ -47,9 +47,16 @@ class SmartMorningService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        promoteToForeground("سيصلك تذكير الأذكار تلقائيًا بعد أول فتح للهاتف")
+
+        if (intent?.action == ACTION_STOP_SERVICE || stopPending) {
+            stopPending = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         val fromWindowAlarm = intent?.getBooleanExtra(EXTRA_FROM_WINDOW_ALARM, false) ?: false
         val checkAlreadyUnlocked = intent?.getBooleanExtra(EXTRA_CHECK_ALREADY_UNLOCKED, false) ?: false
-        promoteToForeground("سيصلك تذكير الأذكار تلقائيًا بعد أول فتح للهاتف")
 
         serviceScope.launch {
             val app = applicationContext as? TasbeehApplication ?: return@launch
@@ -254,6 +261,8 @@ class SmartMorningService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        startRequested = false
+        stopPending = false
         hasPendingInServiceDelay = false
         morningCountdownJob?.cancel()
         eveningCountdownJob?.cancel()
@@ -268,12 +277,19 @@ class SmartMorningService : Service() {
 
     companion object {
         private const val FGS_NOTIFICATION_ID = 4001
+        const val ACTION_STOP_SERVICE = "com.tasbeeh.app.ACTION_STOP_SMART_SERVICE"
         const val EXTRA_FROM_WINDOW_ALARM = "extra_from_window_alarm"
         const val EXTRA_CHECK_ALREADY_UNLOCKED = "extra_check_already_unlocked"
 
         @Volatile
         var isRunning: Boolean = false
             private set
+
+        @Volatile
+        private var startRequested: Boolean = false
+
+        @Volatile
+        private var stopPending: Boolean = false
 
         @Volatile
         var hasPendingInServiceDelay: Boolean = false
@@ -285,6 +301,8 @@ class SmartMorningService : Service() {
             checkAlreadyUnlocked: Boolean = false
         ): Boolean {
             return try {
+                stopPending = false
+                startRequested = true
                 val intent = Intent(context, SmartMorningService::class.java).apply {
                     putExtra(EXTRA_FROM_WINDOW_ALARM, fromWindowAlarm)
                     putExtra(EXTRA_CHECK_ALREADY_UNLOCKED, checkAlreadyUnlocked)
@@ -292,14 +310,27 @@ class SmartMorningService : Service() {
                 context.startForegroundService(intent)
                 true
             } catch (_: Exception) {
+                startRequested = false
                 // Never overwrite the user's SMART mode to FIXED; watchdog + backup alarms preserve SMART mode.
                 false
             }
         }
 
         fun stopIfRunning(context: Context) {
+            if (!isRunning && !startRequested) return
+            if (!isRunning && startRequested) {
+                // Service startForegroundService() is still in-flight; let it promote to foreground first, then stopSelf()
+                stopPending = true
+                return
+            }
             runCatching {
-                context.stopService(Intent(context, SmartMorningService::class.java))
+                val stopIntent = Intent(context, SmartMorningService::class.java).apply {
+                    action = ACTION_STOP_SERVICE
+                }
+                context.startService(stopIntent)
+            }.onFailure {
+                stopPending = true
+                runCatching { context.stopService(Intent(context, SmartMorningService::class.java)) }
             }
         }
     }
