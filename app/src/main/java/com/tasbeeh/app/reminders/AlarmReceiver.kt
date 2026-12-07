@@ -165,68 +165,72 @@ class AlarmReceiver : BroadcastReceiver() {
         private val morningFireMutex = Mutex()
         private val eveningFireMutex = Mutex()
 
-        suspend fun fireMorningReminderNow(context: Context) = morningFireMutex.withLock {
-            NotificationChannels.createChannels(context)
-            val app = context.applicationContext as? TasbeehApplication ?: return@withLock
-            val settings = app.settingsStore.getSettingsSync()
-            val today = LocalDate.now()
-            val todayStr = today.toString()
+        suspend fun fireMorningReminderNow(context: Context) {
+            morningFireMutex.withLock {
+                NotificationChannels.createChannels(context)
+                val app = context.applicationContext as? TasbeehApplication ?: return@withLock
+                val settings = app.settingsStore.getSettingsSync()
+                val today = LocalDate.now()
+                val todayStr = today.toString()
 
-            if (settings.morningEnabled && settings.lastMorningTriggeredDate != todayStr) {
-                val times = ReminderScheduler.getPrayerTimesForDate(today, settings, ZoneId.systemDefault())
-                val dhuhrStr = MainViewModel.formatArabicTime(times.dhuhr)
-                val body = if (settings.morningUsePrayerWindow) {
-                    "حان وقت أذكار الصباح (حتى الظهر $dhuhrStr)\n${dailyVerse(today)}"
-                } else {
-                    "حان وقت أذكار الصباح\n${dailyVerse(today)}"
+                if (settings.morningEnabled && settings.lastMorningTriggeredDate != todayStr) {
+                    val times = ReminderScheduler.getPrayerTimesForDate(today, settings, ZoneId.systemDefault())
+                    val dhuhrStr = MainViewModel.formatArabicTime(times.dhuhr)
+                    val body = if (settings.morningUsePrayerWindow) {
+                        "حان وقت أذكار الصباح (حتى الظهر $dhuhrStr)\n${dailyVerse(today)}"
+                    } else {
+                        "حان وقت أذكار الصباح\n${dailyVerse(today)}"
+                    }
+                    val morningChannelId = if (settings.morningSoundType == ReminderSoundType.CUSTOM) {
+                        NotificationChannels.CHANNEL_MORNING_CUSTOM
+                    } else {
+                        settings.morningSoundType.channelId
+                    }
+                    showNotification(
+                        context = context,
+                        notificationId = NOTIF_ID_MORNING,
+                        channelId = morningChannelId,
+                        bodyText = body
+                    )
+                    app.settingsStore.setLastMorningTriggeredDate(todayStr)
+                    app.settingsStore.setSmartMorningScheduledAt(0L)
                 }
-                val morningChannelId = if (settings.morningSoundType == ReminderSoundType.CUSTOM) {
-                    NotificationChannels.CHANNEL_MORNING_CUSTOM
-                } else {
-                    settings.morningSoundType.channelId
-                }
-                showNotification(
-                    context = context,
-                    notificationId = NOTIF_ID_MORNING,
-                    channelId = morningChannelId,
-                    bodyText = body
-                )
-                app.settingsStore.setLastMorningTriggeredDate(todayStr)
-                app.settingsStore.setSmartMorningScheduledAt(0L)
+                val refreshed = app.settingsStore.getSettingsSync()
+                ReminderScheduler.scheduleMorning(context, refreshed)
+                ReminderScheduler.syncUnlockServiceState(context, refreshed)
             }
-            val refreshed = app.settingsStore.getSettingsSync()
-            ReminderScheduler.scheduleMorning(context, refreshed)
-            ReminderScheduler.syncUnlockServiceState(context, refreshed)
         }
 
-        suspend fun fireEveningReminderNow(context: Context) = eveningFireMutex.withLock {
-            NotificationChannels.createChannels(context)
-            val app = context.applicationContext as? TasbeehApplication ?: return@withLock
-            val settings = app.settingsStore.getSettingsSync()
-            val today = LocalDate.now()
-            val todayStr = today.toString()
+        suspend fun fireEveningReminderNow(context: Context) {
+            eveningFireMutex.withLock {
+                NotificationChannels.createChannels(context)
+                val app = context.applicationContext as? TasbeehApplication ?: return@withLock
+                val settings = app.settingsStore.getSettingsSync()
+                val today = LocalDate.now()
+                val todayStr = today.toString()
 
-            if (settings.eveningEnabled && settings.lastEveningTriggeredDate != todayStr) {
-                val times = ReminderScheduler.getPrayerTimesForDate(today, settings, ZoneId.systemDefault())
-                val maghribStr = MainViewModel.formatArabicTime(times.maghrib)
-                val body = "حان وقت أذكار المساء (حتى المغرب $maghribStr)\n${dailyVerse(today)}"
-                val eveningChannelId = if (settings.eveningSoundType == ReminderSoundType.CUSTOM) {
-                    NotificationChannels.CHANNEL_EVENING_CUSTOM
-                } else {
-                    settings.eveningSoundType.channelId
+                if (settings.eveningEnabled && settings.lastEveningTriggeredDate != todayStr) {
+                    val times = ReminderScheduler.getPrayerTimesForDate(today, settings, ZoneId.systemDefault())
+                    val maghribStr = MainViewModel.formatArabicTime(times.maghrib)
+                    val body = "حان وقت أذكار المساء (حتى المغرب $maghribStr)\n${dailyVerse(today)}"
+                    val eveningChannelId = if (settings.eveningSoundType == ReminderSoundType.CUSTOM) {
+                        NotificationChannels.CHANNEL_EVENING_CUSTOM
+                    } else {
+                        settings.eveningSoundType.channelId
+                    }
+                    showNotification(
+                        context = context,
+                        notificationId = NOTIF_ID_EVENING,
+                        channelId = eveningChannelId,
+                        bodyText = body
+                    )
+                    app.settingsStore.setLastEveningTriggeredDate(todayStr)
+                    app.settingsStore.setSmartEveningScheduledAt(0L)
                 }
-                showNotification(
-                    context = context,
-                    notificationId = NOTIF_ID_EVENING,
-                    channelId = eveningChannelId,
-                    bodyText = body
-                )
-                app.settingsStore.setLastEveningTriggeredDate(todayStr)
-                app.settingsStore.setSmartEveningScheduledAt(0L)
+                val refreshed = app.settingsStore.getSettingsSync()
+                ReminderScheduler.scheduleEvening(context, refreshed)
+                ReminderScheduler.syncUnlockServiceState(context, refreshed)
             }
-            val refreshed = app.settingsStore.getSettingsSync()
-            ReminderScheduler.scheduleEvening(context, refreshed)
-            ReminderScheduler.syncUnlockServiceState(context, refreshed)
         }
 
         private fun dailyVerse(date: LocalDate): String {

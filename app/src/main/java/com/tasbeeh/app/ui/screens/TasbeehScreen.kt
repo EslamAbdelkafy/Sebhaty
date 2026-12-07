@@ -887,12 +887,13 @@ private fun TasbeehBeadDialCanvas(
         modifier = Modifier
             .fillMaxSize()
             .drawWithCache {
+                val centerOffset = Offset(size.width / 2f, size.height / 2f)
                 val outerBeadRadius = size.minDimension / 2f - 4.dp.toPx()
                 val litBeadRadius = 2.5.dp.toPx()
                 val dimBeadRadius = 1.8.dp.toPx()
                 val litBeadColor = beadActiveColor.copy(alpha = 0.85f)
                 val beadOffsets = BEAD_UNIT_COORDS.map { (ux, uy) ->
-                    Offset(center.x + outerBeadRadius * ux, center.y + outerBeadRadius * uy)
+                    Offset(centerOffset.x + outerBeadRadius * ux, centerOffset.y + outerBeadRadius * uy)
                 }
 
                 val ringInset = 18.dp.toPx()
@@ -911,8 +912,8 @@ private fun TasbeehBeadDialCanvas(
                 val innerDiscRadius = (ringDiameter - strokeWidth) / 2f - 6.dp.toPx()
                 val innerDiscBrush = Brush.verticalGradient(
                     colors = listOf(innerTopColor, innerBottomColor),
-                    startY = center.y - innerDiscRadius,
-                    endY = center.y + innerDiscRadius
+                    startY = centerOffset.y - innerDiscRadius,
+                    endY = centerOffset.y + innerDiscRadius
                 )
                 val innerBorderColor = borderColor.copy(alpha = 0.7f)
                 val trackRingColor = trackColor.copy(alpha = 0.75f)
