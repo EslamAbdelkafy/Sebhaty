@@ -68,6 +68,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -77,13 +78,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -103,11 +105,28 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tasbeeh.app.ui.theme.SebhatyDesign
 import com.tasbeeh.app.ui.viewmodel.MainViewModel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+private const val BEAD_COUNT = 33
+
+private val BEAD_UNIT_COORDS: List<Pair<Float, Float>> = List(BEAD_COUNT) { i ->
+    val angleRad = ((-90.0 + (360.0 / BEAD_COUNT) * i) * PI / 180.0)
+    cos(angleRad).toFloat() to sin(angleRad).toFloat()
+}
+
+@Immutable
+private data class TasbeehScreenPrefs(
+    val keepScreenOn: Boolean = false,
+    val tasbeehStealthBlackMode: Boolean = false,
+    val tasbeehFullscreen: Boolean = false,
+    val edgeGuardEnabled: Boolean = true
+)
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -124,20 +143,39 @@ fun TasbeehScreen(
     val activeDhikr by viewModel.activeDhikr.collectAsStateWithLifecycle()
     val count by viewModel.displayedCount.collectAsStateWithLifecycle()
     val sessionCount by viewModel.sessionCount.collectAsStateWithLifecycle()
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val streakSummary by viewModel.streakSummary.collectAsStateWithLifecycle()
+    val uiPrefs by remember(viewModel) {
+        viewModel.settings
+            .map {
+                TasbeehScreenPrefs(
+                    keepScreenOn = it.keepScreenOn,
+                    tasbeehStealthBlackMode = it.tasbeehStealthBlackMode,
+                    tasbeehFullscreen = it.tasbeehFullscreen,
+                    edgeGuardEnabled = it.edgeGuardEnabled
+                )
+            }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = viewModel.settings.value.let {
+            TasbeehScreenPrefs(
+                keepScreenOn = it.keepScreenOn,
+                tasbeehStealthBlackMode = it.tasbeehStealthBlackMode,
+                tasbeehFullscreen = it.tasbeehFullscreen,
+                edgeGuardEnabled = it.edgeGuardEnabled
+            )
+        }
+    )
     val extColors = SebhatyDesign.colors
 
     val view = LocalView.current
     val context = LocalContext.current
-    DisposableEffect(settings.keepScreenOn, settings.tasbeehStealthBlackMode) {
-        view.keepScreenOn = settings.keepScreenOn || settings.tasbeehStealthBlackMode
+    DisposableEffect(uiPrefs.keepScreenOn, uiPrefs.tasbeehStealthBlackMode) {
+        view.keepScreenOn = uiPrefs.keepScreenOn || uiPrefs.tasbeehStealthBlackMode
         onDispose { view.keepScreenOn = false }
     }
 
-    DisposableEffect(settings.tasbeehStealthBlackMode, context) {
+    DisposableEffect(uiPrefs.tasbeehStealthBlackMode, context) {
         val window = context.findActivity()?.window
-        val isStealth = settings.tasbeehStealthBlackMode
+        val isStealth = uiPrefs.tasbeehStealthBlackMode
         val previousBrightness = window?.attributes?.screenBrightness
             ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         if (isStealth && window != null) {
@@ -154,7 +192,7 @@ fun TasbeehScreen(
         }
     }
 
-    BackHandler(enabled = settings.tasbeehStealthBlackMode) {
+    BackHandler(enabled = uiPrefs.tasbeehStealthBlackMode) {
         viewModel.exitStealthBlackMode()
     }
 
@@ -162,7 +200,7 @@ fun TasbeehScreen(
         viewModel.setTasbeehScreenActive(true)
         onDispose {
             viewModel.setTasbeehScreenActive(false)
-            viewModel.flushPendingWritesAsync()
+            viewModel.flushPendingOnlyAsync()
         }
     }
 
@@ -176,7 +214,7 @@ fun TasbeehScreen(
             pulseScale.snapTo(0.955f)
             pulseScale.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing)
             )
         }
         lastAnimatedCount = count
@@ -188,7 +226,7 @@ fun TasbeehScreen(
             rippleProgress.snapTo(0f)
             rippleProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
             )
         }
     }
@@ -204,139 +242,34 @@ fun TasbeehScreen(
     val inCycleCount = if (count == 0) 0 else ((count - 1) % target) + 1
     val completedCycles = count / target
     val isCycleComplete = inCycleCount == target && count > 0
-    val progress by animateFloatAsState(
+
+    // Keep animated values as State objects so reads happen ONLY in Draw phase (zero recompositions per frame)
+    val progressState = animateFloatAsState(
         targetValue = inCycleCount.toFloat() / target.toFloat(),
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "ringProgress"
     )
-    val activeHaloColor by animateColorAsState(
+    val activeHaloColorState = animateColorAsState(
         targetValue = if (isCycleComplete) extColors.gold else extColors.dialGlow,
-        animationSpec = tween(durationMillis = 260),
+        animationSpec = tween(durationMillis = 220),
         label = "haloColor"
     )
 
-    if (settings.tasbeehStealthBlackMode) {
-        var tapOffset by remember { mutableStateOf<Offset?>(null) }
-        var tapPulseSeq by remember { mutableIntStateOf(0) }
-        var stealthSize by remember { mutableStateOf(IntSize.Zero) }
-        var counterLabelSize by remember { mutableStateOf(IntSize.Zero) }
-        val glowAlpha = remember { Animatable(0f) }
-
-        LaunchedEffect(tapPulseSeq) {
-            if (tapPulseSeq > 0) {
-                glowAlpha.snapTo(1f)
-                glowAlpha.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing)
-                )
-            }
-        }
-
-        val glowRadiusPx = with(density) { 130.dp.toPx() }
-        val marginPx = with(density) { 16.dp.toPx() }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .onSizeChanged { stealthSize = it }
-                    .pointerInput(activeDhikr?.id, settings.edgeGuardEnabled) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            val x = down.position.x
-                            val withinSafeArea = !settings.edgeGuardEnabled ||
-                                (x >= edgeGuardPx && x <= size.width - edgeGuardPx)
-                            if (withinSafeArea) {
-                                tapOffset = down.position
-                                tapPulseSeq += 1
-                                viewModel.onTapCount()
-                            }
-                        }
-                    }
-            ) {
-                val currentTap = tapOffset
-                val alpha = glowAlpha.value
-
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    if (currentTap != null && alpha > 0.01f) {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color(0xFF9BE7C4).copy(alpha = 0.24f * alpha),
-                                    Color(0xFF4CAF82).copy(alpha = 0.10f * alpha),
-                                    Color.Transparent
-                                ),
-                                center = currentTap,
-                                radius = glowRadiusPx
-                            ),
-                            radius = glowRadiusPx,
-                            center = currentTap
-                        )
-                    }
-                }
-
-                if (currentTap != null && alpha > 0.01f) {
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.TopStart
-                        ) {
-                            val maxX = (stealthSize.width - counterLabelSize.width - marginPx)
-                                .coerceAtLeast(marginPx)
-                            val maxY = (stealthSize.height - counterLabelSize.height - marginPx)
-                                .coerceAtLeast(marginPx)
-                            val posX = (currentTap.x - counterLabelSize.width / 2f)
-                                .coerceIn(marginPx, maxX)
-                                .roundToInt()
-                            val posY = (currentTap.y - counterLabelSize.height * 0.75f)
-                                .coerceIn(marginPx, maxY)
-                                .roundToInt()
-
-                            Column(
-                                modifier = Modifier
-                                    .absoluteOffset { IntOffset(posX, posY) }
-                                    .onSizeChanged { counterLabelSize = it },
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    text = count.toString(),
-                                    fontSize = 48.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFE0EFE7).copy(alpha = (alpha * 0.9f).coerceIn(0f, 1f))
-                                )
-                                Text(
-                                    text = "$inCycleCount / $target",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = Color(0xFF9BE7C4).copy(alpha = (alpha * 0.75f).coerceIn(0f, 1f))
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            IconButton(
-                onClick = { viewModel.exitStealthBlackMode() },
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(12.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.FullscreenExit,
-                    contentDescription = "الخروج من الشاشة السوداء",
-                    tint = Color.White.copy(alpha = 0.22f)
-                )
-            }
-        }
+    if (uiPrefs.tasbeehStealthBlackMode) {
+        StealthBlackTasbeehOverlay(
+            activeDhikrId = activeDhikr?.id,
+            edgeGuardEnabled = uiPrefs.edgeGuardEnabled,
+            edgeGuardPx = edgeGuardPx,
+            count = count,
+            inCycleCount = inCycleCount,
+            target = target,
+            onTap = viewModel::onTapCount,
+            onExit = viewModel::exitStealthBlackMode
+        )
         return
     }
 
-    val containerModifier = if (settings.tasbeehFullscreen) {
+    val containerModifier = if (uiPrefs.tasbeehFullscreen) {
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
@@ -350,7 +283,7 @@ fun TasbeehScreen(
     }
 
     Column(modifier = containerModifier) {
-        if (settings.tasbeehFullscreen) {
+        if (uiPrefs.tasbeehFullscreen) {
             // شريط علوي أنيق ومختصر في وضع ملء الشاشة
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -448,47 +381,7 @@ fun TasbeehScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = extColors.cardSurface,
-                    border = BorderStroke(1.dp, extColors.cardBorder)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "اليوم ${String.format(Locale.US, "%,d", streakSummary.todayTotal)}",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(4.dp)
-                                .clip(CircleShape)
-                                .background(extColors.gold)
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.LocalFireDepartment,
-                                contentDescription = null,
-                                tint = extColors.gold,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "${streakSummary.currentStreak}",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
+                TasbeehStatusPill(viewModel = viewModel)
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -634,15 +527,15 @@ fun TasbeehScreen(
                 .fillMaxWidth(),
             contentAlignment = Alignment.Center
         ) {
-            // طبقة استقبال اللمس والتموّج الخفيف خلف عناصر القرص
+            // طبقة استقبال اللمس والتموّج الخفيف خلف عناصر القرص (تقرأ الحركة في مرحلة الرسم فقط)
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .pointerInput(activeDhikr?.id, settings.edgeGuardEnabled) {
+                    .pointerInput(activeDhikr?.id, uiPrefs.edgeGuardEnabled) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val x = down.position.x
-                            val withinSafeArea = !settings.edgeGuardEnabled ||
+                            val withinSafeArea = !uiPrefs.edgeGuardEnabled ||
                                 (x >= edgeGuardPx && x <= size.width - edgeGuardPx)
                             if (withinSafeArea) {
                                 lastTapOffset = down.position
@@ -652,36 +545,12 @@ fun TasbeehScreen(
                         }
                     }
             ) {
-                val tapOrigin = lastTapOffset
-                val rProg = rippleProgress.value
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    // هالة محيطية هادئة خلف السبحة
-                    val ambientRadius = size.minDimension * 0.52f
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                activeHaloColor.copy(alpha = if (extColors.isDark) 0.14f else 0.10f),
-                                activeHaloColor.copy(alpha = 0.03f),
-                                Color.Transparent
-                            ),
-                            center = center,
-                            radius = ambientRadius
-                        ),
-                        radius = ambientRadius,
-                        center = center
-                    )
-
-                    if (tapOrigin != null && rProg < 0.99f) {
-                        val rippleRadius = (36.dp.toPx() + 120.dp.toPx() * rProg)
-                        val rippleAlpha = (1f - rProg) * 0.18f
-                        drawCircle(
-                            color = activeHaloColor.copy(alpha = rippleAlpha),
-                            radius = rippleRadius,
-                            center = tapOrigin,
-                            style = Stroke(width = (3.dp.toPx() * (1f - rProg * 0.6f)).coerceAtLeast(1f))
-                        )
-                    }
-                }
+                TasbeehAmbientBackdrop(
+                    isDark = extColors.isDark,
+                    haloColorProvider = { activeHaloColorState.value },
+                    rippleProgressProvider = { rippleProgress.value },
+                    tapOriginProvider = { lastTapOffset }
+                )
             }
 
             val trackColor = MaterialTheme.colorScheme.surfaceVariant
@@ -695,95 +564,25 @@ fun TasbeehScreen(
 
             Box(
                 modifier = Modifier
-                    .size(if (settings.tasbeehFullscreen) 316.dp else 284.dp)
-                    .scale(pulseScale.value),
+                    .size(if (uiPrefs.tasbeehFullscreen) 316.dp else 284.dp)
+                    .graphicsLayer {
+                        val s = pulseScale.value
+                        scaleX = s
+                        scaleY = s
+                    },
                 contentAlignment = Alignment.Center
             ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val outerBeadRadius = size.minDimension / 2f - 4.dp.toPx()
-                    val beadCount = 33
-                    val litBeads = (progress * beadCount).roundToInt()
-
-                    // حبات المسبحة الـ 33 المحيطة بالقرص
-                    for (i in 0 until beadCount) {
-                        val angleRad = ((-90.0 + (360.0 / beadCount) * i) * PI / 180.0)
-                        val bx = center.x + (outerBeadRadius * cos(angleRad)).toFloat()
-                        val by = center.y + (outerBeadRadius * sin(angleRad)).toFloat()
-                        val isLit = i < litBeads
-                        drawCircle(
-                            color = if (isLit) beadActiveColor.copy(alpha = 0.85f) else beadInactiveColor,
-                            radius = if (isLit) 2.5.dp.toPx() else 1.8.dp.toPx(),
-                            center = Offset(bx, by)
-                        )
-                    }
-
-                    val ringInset = 18.dp.toPx()
-                    val ringDiameter = size.minDimension - ringInset * 2f
-                    val ringTopLeft = Offset(
-                        (size.width - ringDiameter) / 2f,
-                        (size.height - ringDiameter) / 2f
-                    )
-                    val ringSize = Size(ringDiameter, ringDiameter)
-                    val strokeWidth = 14.dp.toPx()
-
-                    // القرص الداخلي المتدرج
-                    val innerDiscRadius = (ringDiameter - strokeWidth) / 2f - 6.dp.toPx()
-                    drawCircle(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(innerTopColor, innerBottomColor),
-                            startY = center.y - innerDiscRadius,
-                            endY = center.y + innerDiscRadius
-                        ),
-                        radius = innerDiscRadius,
-                        center = center
-                    )
-                    drawCircle(
-                        color = borderColor.copy(alpha = 0.7f),
-                        radius = innerDiscRadius,
-                        center = center,
-                        style = Stroke(width = 1.dp.toPx())
-                    )
-
-                    // مسار الحلقة الخلفي
-                    drawArc(
-                        color = trackColor.copy(alpha = 0.75f),
-                        startAngle = 0f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        topLeft = ringTopLeft,
-                        size = ringSize,
-                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-                    )
-
-                    // قوس التقدم المتدرج
-                    val sweep = (progress * 360f).coerceIn(0f, 360f)
-                    if (sweep > 0.5f) {
-                        drawArc(
-                            brush = Brush.linearGradient(
-                                colors = listOf(arcStartColor, arcEndColor),
-                                start = Offset(ringTopLeft.x, ringTopLeft.y),
-                                end = Offset(ringTopLeft.x + ringDiameter, ringTopLeft.y + ringDiameter)
-                            ),
-                            startAngle = -90f,
-                            sweepAngle = sweep,
-                            useCenter = false,
-                            topLeft = ringTopLeft,
-                            size = ringSize,
-                            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-                        )
-
-                        // نقطة مضيئة في مقدمة قوس التقدم
-                        val tipAngleRad = ((-90.0 + sweep) * PI / 180.0)
-                        val arcRadius = ringDiameter / 2f
-                        val tipX = center.x + (arcRadius * cos(tipAngleRad)).toFloat()
-                        val tipY = center.y + (arcRadius * sin(tipAngleRad)).toFloat()
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.9f),
-                            radius = 3.5.dp.toPx(),
-                            center = Offset(tipX, tipY)
-                        )
-                    }
-                }
+                TasbeehBeadDialCanvas(
+                    trackColor = trackColor,
+                    borderColor = borderColor,
+                    innerTopColor = innerTopColor,
+                    innerBottomColor = innerBottomColor,
+                    arcStartColor = arcStartColor,
+                    arcEndColor = arcEndColor,
+                    beadInactiveColor = beadInactiveColor,
+                    beadActiveColor = beadActiveColor,
+                    progressProvider = { progressState.value }
+                )
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -791,7 +590,7 @@ fun TasbeehScreen(
                 ) {
                     Text(
                         text = String.format(Locale.US, "%,d", count),
-                        fontSize = if (settings.tasbeehFullscreen) 72.sp else 64.sp,
+                        fontSize = if (uiPrefs.tasbeehFullscreen) 72.sp else 64.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onBackground,
                         letterSpacing = (-1).sp
@@ -837,7 +636,7 @@ fun TasbeehScreen(
                 }
             }
 
-            if (!settings.tasbeehFullscreen) {
+            if (!uiPrefs.tasbeehFullscreen) {
                 Text(
                     text = "اضغط في أي مكان للتسبيح",
                     style = MaterialTheme.typography.labelMedium,
@@ -918,6 +717,8 @@ fun TasbeehScreen(
     if (showResetConfirm) {
         AlertDialog(
             onDismissRequest = { showResetConfirm = false },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = extColors.cardSurface,
             title = { Text("تصفير العداد", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
@@ -960,101 +761,470 @@ fun TasbeehScreen(
     }
 
     if (showQuickSettings) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showQuickSettings = false },
-            sheetState = sheetState,
-            containerColor = extColors.cardSurface
+        TasbeehQuickSettingsSheet(
+            viewModel = viewModel,
+            target = target,
+            onOpenCustomTarget = {
+                showQuickSettings = false
+                showTargetDialog = true
+            },
+            onDismiss = { showQuickSettings = false }
+        )
+    }
+}
+
+@Composable
+private fun TasbeehStatusPill(viewModel: MainViewModel) {
+    val streakSummary by viewModel.streakSummary.collectAsStateWithLifecycle()
+    val extColors = SebhatyDesign.colors
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = extColors.cardSurface,
+        border = BorderStroke(1.dp, extColors.cardBorder)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(
+            Text(
+                text = "اليوم ${String.format(Locale.US, "%,d", streakSummary.todayTotal)}",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .size(4.dp)
+                    .clip(CircleShape)
+                    .background(extColors.gold)
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = "إعدادات واجهة التسبيح",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
+                Icon(
+                    imageVector = Icons.Rounded.LocalFireDepartment,
+                    contentDescription = null,
+                    tint = extColors.gold,
+                    modifier = Modifier.size(16.dp)
                 )
-
                 Text(
-                    text = "هدف التسبيح الحالي: $target",
+                    text = "${streakSummary.currentStreak}",
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
+            }
+        }
+    }
+}
 
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    listOf(33, 99, 100, 1000).forEach { preset ->
-                        FilterChip(
-                            selected = target == preset,
-                            onClick = { viewModel.updateActiveDhikrTarget(preset) },
-                            label = { Text("$preset") }
+@Composable
+private fun TasbeehAmbientBackdrop(
+    isDark: Boolean,
+    haloColorProvider: () -> Color,
+    rippleProgressProvider: () -> Float,
+    tapOriginProvider: () -> Offset?
+) {
+    Spacer(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val ambientRadius = size.minDimension * 0.52f
+                val baseRippleRadius = 36.dp.toPx()
+                val expandRippleRadius = 120.dp.toPx()
+                val maxRippleStroke = 3.dp.toPx()
+                val haloPeakAlpha = if (isDark) 0.14f else 0.10f
+
+                onDrawBehind {
+                    val haloColor = haloColorProvider()
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                haloColor.copy(alpha = haloPeakAlpha),
+                                haloColor.copy(alpha = 0.03f),
+                                Color.Transparent
+                            ),
+                            center = center,
+                            radius = ambientRadius
+                        ),
+                        radius = ambientRadius,
+                        center = center
+                    )
+
+                    val tapOrigin = tapOriginProvider()
+                    val rProg = rippleProgressProvider()
+                    if (tapOrigin != null && rProg < 0.99f) {
+                        val rippleRadius = baseRippleRadius + expandRippleRadius * rProg
+                        val rippleAlpha = (1f - rProg) * 0.18f
+                        drawCircle(
+                            color = haloColor.copy(alpha = rippleAlpha),
+                            radius = rippleRadius,
+                            center = tapOrigin,
+                            style = Stroke(width = (maxRippleStroke * (1f - rProg * 0.6f)).coerceAtLeast(1f))
                         )
                     }
-                    FilterChip(
-                        selected = target !in listOf(33, 99, 100, 1000),
-                        onClick = {
-                            showQuickSettings = false
-                            showTargetDialog = true
-                        },
-                        label = { Text("عدد مخصص...") }
-                    )
+                }
+            }
+    )
+}
+
+@Composable
+private fun TasbeehBeadDialCanvas(
+    trackColor: Color,
+    borderColor: Color,
+    innerTopColor: Color,
+    innerBottomColor: Color,
+    arcStartColor: Color,
+    arcEndColor: Color,
+    beadInactiveColor: Color,
+    beadActiveColor: Color,
+    progressProvider: () -> Float
+) {
+    Spacer(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val outerBeadRadius = size.minDimension / 2f - 4.dp.toPx()
+                val litBeadRadius = 2.5.dp.toPx()
+                val dimBeadRadius = 1.8.dp.toPx()
+                val litBeadColor = beadActiveColor.copy(alpha = 0.85f)
+                val beadOffsets = BEAD_UNIT_COORDS.map { (ux, uy) ->
+                    Offset(center.x + outerBeadRadius * ux, center.y + outerBeadRadius * uy)
                 }
 
-                HorizontalDivider(color = extColors.cardBorder)
+                val ringInset = 18.dp.toPx()
+                val ringDiameter = size.minDimension - ringInset * 2f
+                val ringTopLeft = Offset(
+                    (size.width - ringDiameter) / 2f,
+                    (size.height - ringDiameter) / 2f
+                )
+                val ringSize = Size(ringDiameter, ringDiameter)
+                val strokeWidth = 14.dp.toPx()
+                val ringStroke = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                val borderStroke = Stroke(width = 1.dp.toPx())
+                val arcRadius = ringDiameter / 2f
+                val tipDotRadius = 3.5.dp.toPx()
 
-                QuickSettingSwitch(
-                    label = "الاهتزاز مع كل تسبيحة",
-                    checked = settings.hapticOnEveryTap,
-                    onCheckedChange = viewModel::setHapticOnEveryTap
+                val innerDiscRadius = (ringDiameter - strokeWidth) / 2f - 6.dp.toPx()
+                val innerDiscBrush = Brush.verticalGradient(
+                    colors = listOf(innerTopColor, innerBottomColor),
+                    startY = center.y - innerDiscRadius,
+                    endY = center.y + innerDiscRadius
                 )
-                QuickSettingSwitch(
-                    label = "الاهتزاز عند الوصول للعدد المطلوب",
-                    checked = settings.hapticOnTargetReached,
-                    onCheckedChange = viewModel::setHapticOnTargetReached
+                val innerBorderColor = borderColor.copy(alpha = 0.7f)
+                val trackRingColor = trackColor.copy(alpha = 0.75f)
+                val arcBrush = Brush.linearGradient(
+                    colors = listOf(arcStartColor, arcEndColor),
+                    start = ringTopLeft,
+                    end = Offset(ringTopLeft.x + ringDiameter, ringTopLeft.y + ringDiameter)
                 )
-                QuickSettingSwitch(
-                    label = "وضع ملء الشاشة (Full Screen)",
-                    checked = settings.tasbeehFullscreen,
-                    onCheckedChange = viewModel::setTasbeehFullscreen
-                )
-                QuickSettingSwitch(
-                    label = "الشاشة السوداء الخافتة للتسبيح",
-                    checked = settings.tasbeehStealthBlackMode,
-                    onCheckedChange = { enabled ->
-                        viewModel.setTasbeehStealthBlackMode(enabled)
-                        if (enabled) showQuickSettings = false
+                val tipDotColor = Color.White.copy(alpha = 0.9f)
+
+                onDrawBehind {
+                    val progress = progressProvider()
+                    val litBeads = (progress * BEAD_COUNT).roundToInt()
+
+                    // حبات المسبحة الـ 33 المحيطة بالقرص
+                    for (i in 0 until BEAD_COUNT) {
+                        val isLit = i < litBeads
+                        drawCircle(
+                            color = if (isLit) litBeadColor else beadInactiveColor,
+                            radius = if (isLit) litBeadRadius else dimBeadRadius,
+                            center = beadOffsets[i]
+                        )
                     }
-                )
-                QuickSettingSwitch(
-                    label = "صوت النقرة عند التسبيح",
-                    checked = settings.soundClickEnabled,
-                    onCheckedChange = viewModel::setSoundClickEnabled
-                )
-                QuickSettingSwitch(
-                    label = "التسبيح بأزرار الصوت",
-                    checked = settings.volumeKeyCountingEnabled,
-                    onCheckedChange = viewModel::setVolumeKeyCounting
-                )
-                QuickSettingSwitch(
-                    label = "حماية الحواف من اللمس العشوائي",
-                    checked = settings.edgeGuardEnabled,
-                    onCheckedChange = viewModel::setEdgeGuardEnabled
-                )
-                QuickSettingSwitch(
-                    label = "إبقاء الشاشة مضاءة أثناء التسبيح",
-                    checked = settings.keepScreenOn,
-                    onCheckedChange = viewModel::setKeepScreenOn
-                )
 
-                Spacer(modifier = Modifier.height(4.dp))
+                    // القرص الداخلي المتدرج
+                    drawCircle(
+                        brush = innerDiscBrush,
+                        radius = innerDiscRadius,
+                        center = center
+                    )
+                    drawCircle(
+                        color = innerBorderColor,
+                        radius = innerDiscRadius,
+                        center = center,
+                        style = borderStroke
+                    )
+
+                    // مسار الحلقة الخلفي
+                    drawArc(
+                        color = trackRingColor,
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = ringTopLeft,
+                        size = ringSize,
+                        style = ringStroke
+                    )
+
+                    // قوس التقدم المتدرج
+                    val sweep = (progress * 360f).coerceIn(0f, 360f)
+                    if (sweep > 0.5f) {
+                        drawArc(
+                            brush = arcBrush,
+                            startAngle = -90f,
+                            sweepAngle = sweep,
+                            useCenter = false,
+                            topLeft = ringTopLeft,
+                            size = ringSize,
+                            style = ringStroke
+                        )
+
+                        // نقطة مضيئة في مقدمة قوس التقدم
+                        val tipAngleRad = ((-90.0 + sweep) * PI / 180.0)
+                        val tipX = center.x + (arcRadius * cos(tipAngleRad)).toFloat()
+                        val tipY = center.y + (arcRadius * sin(tipAngleRad)).toFloat()
+                        drawCircle(
+                            color = tipDotColor,
+                            radius = tipDotRadius,
+                            center = Offset(tipX, tipY)
+                        )
+                    }
+                }
             }
+    )
+}
+
+@Composable
+private fun StealthBlackTasbeehOverlay(
+    activeDhikrId: Long?,
+    edgeGuardEnabled: Boolean,
+    edgeGuardPx: Float,
+    count: Int,
+    inCycleCount: Int,
+    target: Int,
+    onTap: () -> Unit,
+    onExit: () -> Unit
+) {
+    val density = LocalDensity.current
+    var tapOffset by remember { mutableStateOf<Offset?>(null) }
+    var tapPulseSeq by remember { mutableIntStateOf(0) }
+    var stealthSize by remember { mutableStateOf(IntSize.Zero) }
+    var counterLabelSize by remember { mutableStateOf(IntSize.Zero) }
+    val glowAlpha = remember { Animatable(0f) }
+
+    LaunchedEffect(tapPulseSeq) {
+        if (tapPulseSeq > 0) {
+            glowAlpha.snapTo(1f)
+            glowAlpha.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+
+    val glowRadiusPx = with(density) { 130.dp.toPx() }
+    val marginPx = with(density) { 16.dp.toPx() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { stealthSize = it }
+                .pointerInput(activeDhikrId, edgeGuardEnabled) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val x = down.position.x
+                        val withinSafeArea = !edgeGuardEnabled ||
+                            (x >= edgeGuardPx && x <= size.width - edgeGuardPx)
+                        if (withinSafeArea) {
+                            tapOffset = down.position
+                            tapPulseSeq += 1
+                            onTap()
+                        }
+                    }
+                }
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val currentTap = tapOffset
+                val alpha = glowAlpha.value
+                if (currentTap != null && alpha > 0.01f) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFF9BE7C4).copy(alpha = 0.24f * alpha),
+                                Color(0xFF4CAF82).copy(alpha = 0.10f * alpha),
+                                Color.Transparent
+                            ),
+                            center = currentTap,
+                            radius = glowRadiusPx
+                        ),
+                        radius = glowRadiusPx,
+                        center = currentTap
+                    )
+                }
+            }
+
+            val currentTap = tapOffset
+            if (currentTap != null) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopStart
+                    ) {
+                        val maxX = (stealthSize.width - counterLabelSize.width - marginPx)
+                            .coerceAtLeast(marginPx)
+                        val maxY = (stealthSize.height - counterLabelSize.height - marginPx)
+                            .coerceAtLeast(marginPx)
+                        val posX = (currentTap.x - counterLabelSize.width / 2f)
+                            .coerceIn(marginPx, maxX)
+                            .roundToInt()
+                        val posY = (currentTap.y - counterLabelSize.height * 0.75f)
+                            .coerceIn(marginPx, maxY)
+                            .roundToInt()
+
+                        Column(
+                            modifier = Modifier
+                                .absoluteOffset { IntOffset(posX, posY) }
+                                .onSizeChanged { counterLabelSize = it }
+                                .graphicsLayer {
+                                    alpha = (glowAlpha.value * 0.9f).coerceIn(0f, 1f)
+                                },
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = count.toString(),
+                                fontSize = 48.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFE0EFE7)
+                            )
+                            Text(
+                                text = "$inCycleCount / $target",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color(0xFF9BE7C4)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        IconButton(
+            onClick = onExit,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(12.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.FullscreenExit,
+                contentDescription = "الخروج من الشاشة السوداء",
+                tint = Color.White.copy(alpha = 0.22f)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun TasbeehQuickSettingsSheet(
+    viewModel: MainViewModel,
+    target: Int,
+    onOpenCustomTarget: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val extColors = SebhatyDesign.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = extColors.cardSurface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "إعدادات واجهة التسبيح",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+
+            Text(
+                text = "هدف التسبيح الحالي: $target",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf(33, 99, 100, 1000).forEach { preset ->
+                    FilterChip(
+                        selected = target == preset,
+                        onClick = { viewModel.updateActiveDhikrTarget(preset) },
+                        label = { Text("$preset") }
+                    )
+                }
+                FilterChip(
+                    selected = target !in listOf(33, 99, 100, 1000),
+                    onClick = onOpenCustomTarget,
+                    label = { Text("عدد مخصص...") }
+                )
+            }
+
+            HorizontalDivider(color = extColors.cardBorder)
+
+            QuickSettingSwitch(
+                label = "الاهتزاز مع كل تسبيحة",
+                checked = settings.hapticOnEveryTap,
+                onCheckedChange = viewModel::setHapticOnEveryTap
+            )
+            QuickSettingSwitch(
+                label = "الاهتزاز عند الوصول للعدد المطلوب",
+                checked = settings.hapticOnTargetReached,
+                onCheckedChange = viewModel::setHapticOnTargetReached
+            )
+            QuickSettingSwitch(
+                label = "وضع ملء الشاشة (Full Screen)",
+                checked = settings.tasbeehFullscreen,
+                onCheckedChange = viewModel::setTasbeehFullscreen
+            )
+            QuickSettingSwitch(
+                label = "الشاشة السوداء الخافتة للتسبيح",
+                checked = settings.tasbeehStealthBlackMode,
+                onCheckedChange = { enabled ->
+                    viewModel.setTasbeehStealthBlackMode(enabled)
+                    if (enabled) onDismiss()
+                }
+            )
+            QuickSettingSwitch(
+                label = "صوت النقرة عند التسبيح",
+                checked = settings.soundClickEnabled,
+                onCheckedChange = viewModel::setSoundClickEnabled
+            )
+            QuickSettingSwitch(
+                label = "التسبيح بأزرار الصوت",
+                checked = settings.volumeKeyCountingEnabled,
+                onCheckedChange = viewModel::setVolumeKeyCounting
+            )
+            QuickSettingSwitch(
+                label = "حماية الحواف من اللمس العشوائي",
+                checked = settings.edgeGuardEnabled,
+                onCheckedChange = viewModel::setEdgeGuardEnabled
+            )
+            QuickSettingSwitch(
+                label = "إبقاء الشاشة مضاءة أثناء التسبيح",
+                checked = settings.keepScreenOn,
+                onCheckedChange = viewModel::setKeepScreenOn
+            )
+
+            Spacer(modifier = Modifier.height(4.dp))
         }
     }
 }
@@ -1115,10 +1285,13 @@ fun TargetCountDialog(
     onDismiss: () -> Unit,
     onConfirm: (Int) -> Unit
 ) {
+    val extColors = SebhatyDesign.colors
     var targetText by remember(initialTarget) { mutableStateOf(initialTarget.toString()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(24.dp),
+        containerColor = extColors.cardSurface,
         title = { Text(title, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -30,8 +30,8 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            val settings by viewModel.settings.collectAsStateWithLifecycle()
-            SebhatyTheme(themeMode = settings.themeMode) {
+            val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+            SebhatyTheme(themeMode = themeMode) {
                 SebhatyNavHost(
                     viewModel = viewModel,
                     initialOnboardingCompleted = initialOnboardingDone
@@ -46,7 +46,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
-        viewModel.flushPendingWritesAsync()
+        viewModel.flushPendingOnlyAsync()
         super.onPause()
     }
 

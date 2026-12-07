@@ -82,6 +82,9 @@ fun AdhkarScreen(
         if (normalizedQuery.isBlank()) adhkar
         else adhkar.filter { normalizeArabicForSearch(it.text).contains(normalizedQuery, ignoreCase = true) }
     }
+    val indexById = remember(adhkar) {
+        adhkar.withIndex().associate { it.value.id to it.index }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -237,9 +240,13 @@ fun AdhkarScreen(
                     contentPadding = PaddingValues(bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    itemsIndexed(filtered, key = { _, item -> item.id }) { _, item ->
+                    itemsIndexed(
+                        items = filtered,
+                        key = { _, item -> item.id },
+                        contentType = { _, _ -> "dhikr_card" }
+                    ) { _, item ->
                         val isSelected = item.id == activeDhikr?.id
-                        val originalIndex = adhkar.indexOfFirst { it.id == item.id }
+                        val originalIndex = indexById[item.id] ?: -1
 
                         Card(
                             modifier = Modifier

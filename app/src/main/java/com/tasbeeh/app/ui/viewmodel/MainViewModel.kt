@@ -36,7 +36,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -75,9 +78,48 @@ class MainViewModel(
     private var debouncedFlushJob: Job? = null
     private val isForegroundRescheduling = AtomicBoolean(false)
 
+    val themeMode: StateFlow<ThemeMode> = settings
+        .map { it.themeMode }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ThemeMode.SYSTEM)
+
+    val isTasbeehImmersive: StateFlow<Boolean> = settings
+        .map { it.tasbeehFullscreen || it.tasbeehStealthBlackMode }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private val cachedVibrator: Vibrator? by lazy {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = app.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                app.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+        }.getOrNull()
+    }
+
+    private val cachedAudioManager: AudioManager? by lazy {
+        runCatching { app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }.getOrNull()
+    }
+
+    private val tapVibrationEffect: VibrationEffect by lazy {
+        VibrationEffect.createOneShot(18L, 90)
+    }
+
+    private val milestoneVibrationEffect: VibrationEffect by lazy {
+        VibrationEffect.createWaveform(
+            longArrayOf(0L, 55L, 55L, 85L),
+            intArrayOf(0, 220, 0, 255),
+            -1
+        )
+    }
+
     val activeDhikr: StateFlow<DhikrEntity?> = combine(adhkar, settings) { list, prefs ->
         list.firstOrNull { it.id == prefs.activeDhikrId } ?: list.firstOrNull()
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    }.distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val displayedCount: StateFlow<Int> = combine(
         activeDhikr,
@@ -86,16 +128,17 @@ class MainViewModel(
     ) { active, pending, inFlight ->
         if (active == null) 0
         else active.currentCount + (pending[active.id] ?: 0) + (inFlight[active.id] ?: 0)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+    }.distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     val sessionCount: StateFlow<Int> = _sessionCount
 
     val streakSummary: StateFlow<StreakSummary> = combine(
         dailyStats,
-        settings,
+        settings.map { it.streakMinDaily to it.streakRestDayOfWeek }.distinctUntilChanged(),
         _pendingByDhikr,
         _inFlightByDhikr
-    ) { stats, prefs, pending, inFlight ->
+    ) { stats, (minDaily, restDay), pending, inFlight ->
         val pendingTotal = pending.values.sum() + inFlight.values.sum()
         val today = LocalDate.now()
         val todayStr = today.toString()
@@ -114,15 +157,21 @@ class MainViewModel(
         }
         StreakAndBadges.calculateStreak(
             stats = adjustedStats,
-            minDaily = prefs.streakMinDaily,
-            restDayOfWeek = prefs.streakRestDayOfWeek,
+            minDaily = minDaily,
+            restDayOfWeek = restDay,
             today = today
         )
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, StreakSummary(0, 0, 0, 0L))
+    }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, StreakSummary(0, 0, 0, 0L))
 
     val badges: StateFlow<List<BadgeItem>> = combine(streakSummary, sessions) { summary, sessionList ->
         StreakAndBadges.evaluateBadges(summary, sessionList.size)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
     fun setTasbeehScreenActive(active: Boolean) {
         _isTasbeehActive.value = active
@@ -232,6 +281,13 @@ class MainViewModel(
         repository.setActiveDhikrId(dhikr.id)
     }
 
+    fun flushPendingOnlyAsync() {
+        debouncedFlushJob?.cancel()
+        repository.appIoScope.launch {
+            flushPendingLocked()
+        }
+    }
+
     fun flushPendingWritesAsync() {
         debouncedFlushJob?.cancel()
         repository.appIoScope.launch {
@@ -241,13 +297,13 @@ class MainViewModel(
     }
 
     private fun scheduleDebouncedFlush(totalPending: Int) {
-        if (totalPending >= 10) {
-            flushPendingWritesAsync()
+        if (totalPending >= 20) {
+            flushPendingOnlyAsync()
             return
         }
         debouncedFlushJob?.cancel()
         debouncedFlushJob = repository.appIoScope.launch {
-            delay(450L)
+            delay(600L)
             flushPendingLocked()
         }
     }
@@ -338,38 +394,24 @@ class MainViewModel(
     private fun triggerFeedback(prefs: AppSettings, isMilestone: Boolean) {
         val shouldVibrateOnMilestone = isMilestone && prefs.hapticOnTargetReached
         val shouldVibrateOnTap = prefs.hapticOnEveryTap
-        if (shouldVibrateOnMilestone || shouldVibrateOnTap) {
-            runCatching {
-                val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val vm = app.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                    vm?.defaultVibrator
-                } else {
-                    @Suppress("DEPRECATION")
-                    app.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-                }
-                if (shouldVibrateOnMilestone) {
-                    vibrator?.vibrate(
-                        VibrationEffect.createWaveform(
-                            longArrayOf(0L, 55L, 55L, 85L),
-                            intArrayOf(0, 220, 0, 255),
-                            -1
-                        )
-                    )
-                } else {
-                    vibrator?.vibrate(VibrationEffect.createOneShot(18L, 90))
-                }
-            }
-        }
-        if (prefs.soundClickEnabled) {
-            runCatching {
-                val am = app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                am?.playSoundEffect(AudioManager.FX_KEY_CLICK, 0.5f)
-            }
-            if (isMilestone) {
+        val shouldPlayClick = prefs.soundClickEnabled
+        if (!shouldVibrateOnMilestone && !shouldVibrateOnTap && !shouldPlayClick) return
+
+        viewModelScope.launch(Dispatchers.Default) {
+            if (shouldVibrateOnMilestone || shouldVibrateOnTap) {
                 runCatching {
-                    val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 50)
-                    tg.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
-                    repository.appIoScope.launch {
+                    val effect = if (shouldVibrateOnMilestone) milestoneVibrationEffect else tapVibrationEffect
+                    cachedVibrator?.vibrate(effect)
+                }
+            }
+            if (shouldPlayClick) {
+                runCatching {
+                    cachedAudioManager?.playSoundEffect(AudioManager.FX_KEY_CLICK, 0.5f)
+                }
+                if (isMilestone) {
+                    runCatching {
+                        val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 50)
+                        tg.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
                         try {
                             delay(140L)
                         } finally {
@@ -489,19 +531,26 @@ class MainViewModel(
     fun setEdgeGuardEnabled(enabled: Boolean) = updateUiSettings { it.copy(edgeGuardEnabled = enabled) }
     fun setKeepScreenOn(enabled: Boolean) = updateUiSettings { it.copy(keepScreenOn = enabled) }
 
-    fun setMorningEnabled(enabled: Boolean) = updateSettingsAndReschedule { it.copy(morningEnabled = enabled) }
-    fun setMorningMode(mode: MorningMode) = updateSettingsAndReschedule { it.copy(morningMode = mode) }
+    fun setMorningEnabled(enabled: Boolean) = updateSettingsAndReschedule {
+        it.copy(
+            morningEnabled = enabled,
+            smartMorningScheduledTriggerAt = if (!enabled) 0L else it.smartMorningScheduledTriggerAt
+        )
+    }
+    fun setMorningMode(mode: MorningMode) = updateSettingsAndReschedule {
+        it.copy(morningMode = mode, smartMorningScheduledTriggerAt = 0L)
+    }
     fun setMorningUsePrayerWindow(enabled: Boolean) = updateSettingsAndReschedule {
-        it.copy(morningUsePrayerWindow = enabled)
+        it.copy(morningUsePrayerWindow = enabled, smartMorningScheduledTriggerAt = 0L)
     }
     fun setMorningFixedTime(hour: Int, minute: Int) = updateSettingsAndReschedule {
         it.copy(morningFixedHour = hour, morningFixedMinute = minute)
     }
     fun setMorningSmartStart(hour: Int, minute: Int) = updateSettingsAndReschedule {
-        it.copy(morningSmartStartHour = hour, morningSmartStartMinute = minute)
+        it.copy(morningSmartStartHour = hour, morningSmartStartMinute = minute, smartMorningScheduledTriggerAt = 0L)
     }
     fun setMorningSmartEnd(hour: Int, minute: Int) = updateSettingsAndReschedule {
-        it.copy(morningSmartEndHour = hour, morningSmartEndMinute = minute)
+        it.copy(morningSmartEndHour = hour, morningSmartEndMinute = minute, smartMorningScheduledTriggerAt = 0L)
     }
     fun setMorningSmartDelay(minutes: Int) = updateSettingsAndReschedule {
         it.copy(morningSmartDelayMinutes = minutes.coerceIn(1, 60))
@@ -510,8 +559,15 @@ class MainViewModel(
         it.copy(morningSoundType = type)
     }
 
-    fun setEveningEnabled(enabled: Boolean) = updateSettingsAndReschedule { it.copy(eveningEnabled = enabled) }
-    fun setEveningMode(mode: EveningMode) = updateSettingsAndReschedule { it.copy(eveningMode = mode) }
+    fun setEveningEnabled(enabled: Boolean) = updateSettingsAndReschedule {
+        it.copy(
+            eveningEnabled = enabled,
+            smartEveningScheduledTriggerAt = if (!enabled) 0L else it.smartEveningScheduledTriggerAt
+        )
+    }
+    fun setEveningMode(mode: EveningMode) = updateSettingsAndReschedule {
+        it.copy(eveningMode = mode, smartEveningScheduledTriggerAt = 0L)
+    }
     fun setEveningMinutesAfterAsr(minutes: Int) = updateSettingsAndReschedule {
         it.copy(eveningMinutesAfterAsr = minutes.coerceIn(0, 120))
     }

@@ -3,6 +3,9 @@ package com.tasbeeh.app.ui.navigation
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -77,11 +80,11 @@ fun SebhatyNavHost(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val isTasbeehImmersive by viewModel.isTasbeehImmersive.collectAsStateWithLifecycle()
     val extColors = SebhatyDesign.colors
 
     val isTasbeehRoute = currentDestination?.route == SebhatyRoute.Tasbeeh.route
-    val isFullscreen = isTasbeehRoute && (settings.tasbeehFullscreen || settings.tasbeehStealthBlackMode)
+    val isFullscreen = isTasbeehRoute && isTasbeehImmersive
     val showBottomBar = currentDestination?.route != SebhatyRoute.Onboarding.route && !isFullscreen
 
     val view = LocalView.current
@@ -161,7 +164,11 @@ fun SebhatyNavHost(
         NavHost(
             navController = navController,
             startDestination = startRoute,
-            modifier = if (isFullscreen) Modifier else Modifier.padding(innerPadding)
+            modifier = if (isFullscreen) Modifier else Modifier.padding(innerPadding),
+            enterTransition = { fadeIn(animationSpec = tween(140)) },
+            exitTransition = { fadeOut(animationSpec = tween(110)) },
+            popEnterTransition = { fadeIn(animationSpec = tween(140)) },
+            popExitTransition = { fadeOut(animationSpec = tween(110)) }
         ) {
             composable(SebhatyRoute.Onboarding.route) {
                 OnboardingScreen(

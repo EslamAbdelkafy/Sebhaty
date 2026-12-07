@@ -182,7 +182,7 @@ class TasbeehRepository(
         debouncedBackupJob?.cancel()
         debouncedBackupJob = appIoScope.launch {
             if (!immediate) {
-                delay(1000L)
+                delay(6_000L)
             }
             performAutoBackupNow()
         }
@@ -191,7 +191,7 @@ class TasbeehRepository(
     suspend fun performAutoBackupNow(): Boolean {
         val manager = autoBackupManager ?: return false
         return backupMutex.withLock {
-            val json = exportBackupJson()
+            val json = exportBackupJson(pretty = false)
             val treeUri = settingsStore.getSettingsSync().autoBackupTreeUri
             val saved = manager.saveRollingAutoBackup(json, treeUri)
             if (saved) {
@@ -242,7 +242,7 @@ class TasbeehRepository(
         return sb.toString()
     }
 
-    suspend fun exportBackupJson(): String {
+    suspend fun exportBackupJson(pretty: Boolean = true): String {
         val adhkar = dhikrDao.getAllSync()
         val sessions = sessionDao.getAllSync()
         val dailyStats = dailyStatDao.getAllSync()
@@ -336,7 +336,7 @@ class TasbeehRepository(
                 put("autoBackupTreeUri", settings.autoBackupTreeUri)
             })
         }
-        return root.toString(2)
+        return if (pretty) root.toString(2) else root.toString()
     }
 
     suspend fun importBackupJson(rawJson: String): Result<Unit> = runCatching {

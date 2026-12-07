@@ -78,6 +78,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tasbeeh.app.R
+import com.tasbeeh.app.data.preferences.AppSettings
 import com.tasbeeh.app.data.preferences.EveningMode
 import com.tasbeeh.app.data.preferences.MorningMode
 import com.tasbeeh.app.data.preferences.ReminderSoundType
@@ -88,7 +89,9 @@ import com.tasbeeh.app.domain.SunsetCalculator
 import com.tasbeeh.app.reminders.ReminderScheduler
 import com.tasbeeh.app.ui.theme.SebhatyDesign
 import com.tasbeeh.app.ui.viewmodel.MainViewModel
+import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import kotlin.math.roundToInt
@@ -365,6 +368,12 @@ fun SettingsScreen(viewModel: MainViewModel) {
                             steps = 28,
                             labelProvider = { mins -> "التأخير بعد أول فتح قفل: $mins دقيقة" },
                             onCommit = viewModel::setMorningSmartDelay
+                        )
+                        SmartMorningStatusCard(
+                            settings = settings,
+                            today = today,
+                            canExactAlarms = canExactAlarms,
+                            ignoringBattery = ignoringBattery
                         )
                     }
 
@@ -1153,3 +1162,84 @@ private fun MaterialTimePickerDialog(
         }
     )
 }
+
+@Composable
+private fun SmartMorningStatusCard(
+    settings: AppSettings,
+    today: LocalDate,
+    canExactAlarms: Boolean,
+    ignoringBattery: Boolean
+) {
+    val extColors = SebhatyDesign.colors
+    val zone = ZoneId.systemDefault()
+    val now = LocalDateTime.now(zone)
+    val nowMillis = System.currentTimeMillis()
+    val todayStr = today.toString()
+
+    val (statusText, containerColor, contentColor) = when {
+        settings.lastMorningTriggeredDate == todayStr -> {
+            Triple(
+                "تم إرسال تذكير أذكار الصباح لليوم ✓",
+                extColors.successContainer,
+                extColors.success
+            )
+        }
+        settings.smartMorningScheduledTriggerAt > nowMillis -> {
+            val scheduledTime = Instant.ofEpochMilli(settings.smartMorningScheduledTriggerAt)
+                .atZone(zone)
+                .toLocalTime()
+            Triple(
+                "تم رصد فتح الهاتف — سيصلك التنبيه الساعة ${MainViewModel.formatArabicTime(scheduledTime)}",
+                extColors.goldContainer,
+                extColors.onGoldContainer
+            )
+        }
+        ReminderScheduler.isMorningSmartWindowWaiting(settings, now, zone) -> {
+            Triple(
+                "الوضع الذكي نشط الآن — بانتظار أول فتح للهاتف",
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                MaterialTheme.colorScheme.onPrimaryContainer
+            )
+        }
+        else -> {
+            val (startToday, _) = ReminderScheduler.getMorningWindowBounds(today, settings, zone)
+            val nextStart = if (now.isBefore(startToday)) {
+                startToday
+            } else {
+                ReminderScheduler.getMorningWindowBounds(today.plusDays(1), settings, zone).first
+            }
+            Triple(
+                "بانتظار دخول نافذة الصباح الساعة ${MainViewModel.formatArabicTime(nextStart.toLocalTime())}",
+                extColors.subtleSurface,
+                MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, extColors.cardBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = contentColor
+            )
+            if (!canExactAlarms || !ignoringBattery) {
+                Text(
+                    text = "لضمان عمل التذكير بدقة بعد استيقاظك، يُنصح بتفعيل «المنبهات الدقيقة» و«استثناء البطارية» من القسم السفلي.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
