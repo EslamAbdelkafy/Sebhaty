@@ -1,6 +1,12 @@
 package com.tasbeeh.app
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -24,9 +30,20 @@ class MainActivity : ComponentActivity() {
         MainViewModel.factory(app, app.repository)
     }
 
+    private var screenOffReceiverRegistered = false
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) {
+                viewModel.pauseSessionTimer(persist = true)
+                viewModel.exitStealthBlackModeIfActive()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        registerScreenOffReceiver()
 
         setContent {
             val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
@@ -49,19 +66,46 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun registerScreenOffReceiver() {
+        if (screenOffReceiverRegistered) return
+        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenOffReceiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                registerReceiver(screenOffReceiver, filter)
+            }
+            screenOffReceiverRegistered = true
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         viewModel.onAppForeground()
     }
 
     override fun onPause() {
+        viewModel.pauseSessionTimer(persist = true)
         viewModel.flushPendingOnlyAsync()
         super.onPause()
     }
 
     override fun onStop() {
+        viewModel.pauseSessionTimer(persist = true)
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (powerManager != null && !powerManager.isInteractive) {
+            viewModel.exitStealthBlackModeIfActive()
+        }
         viewModel.flushPendingWritesAsync()
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        if (screenOffReceiverRegistered) {
+            runCatching { unregisterReceiver(screenOffReceiver) }
+            screenOffReceiverRegistered = false
+        }
+        super.onDestroy()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
@@ -244,9 +245,6 @@ fun TasbeehScreen(
     val bottomEdgeGuardPx = with(density) {
         if (uiPrefs.tasbeehFullscreen) 32.dp.toPx() else 20.dp.toPx()
     }
-    val interactiveGuardPaddingPx = with(density) { 8.dp.toPx() }
-    var touchAreaCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var targetButtonBounds by remember { mutableStateOf<Rect?>(null) }
 
     val target = (activeDhikr?.targetCount ?: 33).coerceAtLeast(1)
     val inCycleCount = if (count == 0) 0 else ((count - 1) % target) + 1
@@ -541,15 +539,9 @@ fun TasbeehScreen(
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .onGloballyPositioned { touchAreaCoords = it }
                     .pointerInput(activeDhikr?.id, uiPrefs.edgeGuardEnabled, uiPrefs.tasbeehFullscreen) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = true)
-                            val rootPos = touchAreaCoords?.takeIf { it.isAttached }?.localToRoot(down.position)
-                            val hitTargetButton = rootPos != null &&
-                                targetButtonBounds?.inflate(interactiveGuardPaddingPx)?.contains(rootPos) == true
-                            if (hitTargetButton) return@awaitEachGesture
-
                             val x = down.position.x
                             val y = down.position.y
                             val withinSafeArea = !uiPrefs.edgeGuardEnabled || (
@@ -616,10 +608,6 @@ fun TasbeehScreen(
                         letterSpacing = (-1).sp
                     )
                     Surface(
-                        modifier = Modifier
-                            .onGloballyPositioned { targetButtonBounds = it.boundsInRoot() }
-                            .clip(CircleShape)
-                            .clickable { showTargetDialog = true },
                         shape = CircleShape,
                         color = if (isCycleComplete) {
                             extColors.goldContainer
@@ -683,26 +671,36 @@ fun TasbeehScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = "الجلسة الحالية",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = String.format(Locale.US, "%,d", sessionCount),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                        ) {
+                            Text(
+                                text = String.format(Locale.US, "%,d", sessionCount),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        SessionTimerChip(viewModel = viewModel)
                     }
                 }
 
@@ -742,9 +740,15 @@ fun TasbeehScreen(
             containerColor = extColors.cardSurface,
             title = { Text("تصفير العداد", fontWeight = FontWeight.Bold) },
             text = {
+                val durationMs = viewModel.sessionDurationMs.value
+                val durationLabel = if (durationMs >= 1_000L) {
+                    " • المدة ${MainViewModel.formatSessionDuration(durationMs)}"
+                } else {
+                    ""
+                }
                 Text(
                     if (sessionCount > 0) {
-                        "سيتم حفظ هذه الجلسة ($sessionCount تسبيحة) في السجل ثم تصفير العداد."
+                        "سيتم حفظ هذه الجلسة ($sessionCount تسبيحة$durationLabel) في السجل ثم تصفير العداد."
                     } else {
                         "هل تريد تصفير عداد هذا الذكر إلى الصفر؟"
                     }
@@ -791,6 +795,53 @@ fun TasbeehScreen(
             },
             onDismiss = { showQuickSettings = false }
         )
+    }
+}
+
+@Composable
+private fun SessionTimerChip(viewModel: MainViewModel) {
+    val durationMs by viewModel.sessionDurationMs.collectAsStateWithLifecycle()
+    val isRunning by viewModel.isSessionTimerRunning.collectAsStateWithLifecycle()
+    val extColors = SebhatyDesign.colors
+
+    val containerColor = if (isRunning) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+    } else {
+        extColors.subtleSurface
+    }
+    val contentColor = if (isRunning) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = containerColor,
+        border = BorderStroke(
+            1.dp,
+            if (isRunning) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            else extColors.cardBorder
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Schedule,
+                contentDescription = "مدة الجلسة",
+                tint = contentColor,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = MainViewModel.formatSessionDuration(durationMs),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = contentColor
+            )
+        }
     }
 }
 

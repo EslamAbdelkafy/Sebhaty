@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -49,6 +50,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalDate
 import java.time.LocalTime
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 private data class InFlightDhikrWrite(
@@ -103,6 +105,12 @@ class MainViewModel(
     private val _sessionDhikrId = MutableStateFlow(0L)
     private val _sessionCount = MutableStateFlow(0)
     private val _sessionStartedAt = MutableStateFlow(0L)
+    private val _sessionDurationMs = MutableStateFlow(0L)
+    private val _isSessionTimerRunning = MutableStateFlow(false)
+    private var sessionAccumulatedMs: Long = 0L
+    private var sessionRunningSinceElapsedMs: Long = 0L
+    private var sessionLastTapElapsedMs: Long = 0L
+    private var sessionTimerJob: Job? = null
     private val _isTasbeehActive = MutableStateFlow(false)
 
     private val flushMutex = Mutex()
@@ -120,10 +128,13 @@ class MainViewModel(
                 synchronized(pendingLock) {
                     val currentCount = _sessionCount.value
                     val currentDhikr = _sessionDhikrId.value
+                    val savedDuration = saved.activeSessionDurationMs.coerceAtLeast(0L)
                     if (currentCount == 0) {
                         _sessionDhikrId.value = saved.activeSessionDhikrId
                         _sessionCount.value = saved.activeSessionCount
                         _sessionStartedAt.value = saved.activeSessionStartedAt
+                        sessionAccumulatedMs = savedDuration
+                        _sessionDurationMs.value = savedDuration
                     } else if (currentDhikr == saved.activeSessionDhikrId) {
                         _sessionCount.value = currentCount + saved.activeSessionCount
                         if (saved.activeSessionStartedAt > 0L &&
@@ -131,6 +142,8 @@ class MainViewModel(
                         ) {
                             _sessionStartedAt.value = saved.activeSessionStartedAt
                         }
+                        sessionAccumulatedMs += savedDuration
+                        _sessionDurationMs.value = computeCurrentSessionDurationLocked(SystemClock.elapsedRealtime())
                     }
                 }
             }
@@ -196,6 +209,8 @@ class MainViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     val sessionCount: StateFlow<Int> = _sessionCount
+    val sessionDurationMs: StateFlow<Long> = _sessionDurationMs
+    val isSessionTimerRunning: StateFlow<Boolean> = _isSessionTimerRunning
 
     val streakSummary: StateFlow<StreakSummary> = combine(
         dailyStats,
@@ -240,6 +255,110 @@ class MainViewModel(
 
     fun setTasbeehScreenActive(active: Boolean) {
         _isTasbeehActive.value = active
+        if (!active) {
+            pauseSessionTimer(persist = true)
+        }
+    }
+
+    private fun computeCurrentSessionDurationLocked(nowElapsed: Long): Long {
+        val runningDelta = if (sessionRunningSinceElapsedMs > 0L) {
+            (nowElapsed - sessionRunningSinceElapsedMs).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        return sessionAccumulatedMs + runningDelta
+    }
+
+    private fun pauseSessionTimerLocked(nowElapsed: Long, capToLastTap: Boolean = true): Long {
+        if (sessionRunningSinceElapsedMs > 0L) {
+            val activeEnd = if (capToLastTap && sessionLastTapElapsedMs > 0L) {
+                minOf(nowElapsed, sessionLastTapElapsedMs + 1_000L)
+                    .coerceAtLeast(sessionRunningSinceElapsedMs)
+            } else {
+                nowElapsed
+            }
+            sessionAccumulatedMs += (activeEnd - sessionRunningSinceElapsedMs).coerceAtLeast(0L)
+            sessionRunningSinceElapsedMs = 0L
+            _isSessionTimerRunning.value = false
+            _sessionDurationMs.value = sessionAccumulatedMs
+        }
+        return sessionAccumulatedMs
+    }
+
+    private fun resetSessionTimerLocked() {
+        sessionAccumulatedMs = 0L
+        sessionRunningSinceElapsedMs = 0L
+        sessionLastTapElapsedMs = 0L
+        _sessionDurationMs.value = 0L
+        _isSessionTimerRunning.value = false
+    }
+
+    fun pauseSessionTimer(persist: Boolean = true) {
+        val dhikrSnapshot: Long
+        val countSnapshot: Int
+        val startSnapshot: Long
+        val durationSnapshot: Long
+        val wasRunning: Boolean
+        synchronized(pendingLock) {
+            wasRunning = sessionRunningSinceElapsedMs > 0L
+            durationSnapshot = pauseSessionTimerLocked(SystemClock.elapsedRealtime(), capToLastTap = true)
+            dhikrSnapshot = _sessionDhikrId.value
+            countSnapshot = _sessionCount.value
+            startSnapshot = _sessionStartedAt.value
+        }
+        sessionTimerJob?.cancel()
+        sessionTimerJob = null
+        if (persist && wasRunning && countSnapshot > 0 && dhikrSnapshot > 0L) {
+            repository.appIoScope.launch {
+                repository.setActiveSession(
+                    dhikrId = dhikrSnapshot,
+                    count = countSnapshot,
+                    startedAt = startSnapshot,
+                    durationMs = durationSnapshot
+                )
+            }
+        }
+    }
+
+    private fun ensureSessionTimerRunning() {
+        if (sessionTimerJob?.isActive == true) return
+        sessionTimerJob = viewModelScope.launch(Dispatchers.Default) {
+            while (true) {
+                delay(SESSION_TIMER_TICK_MS)
+                val nowElapsed = SystemClock.elapsedRealtime()
+                var timedOutToPersist: Triple<Long, Int, Pair<Long, Long>>? = null
+                var shouldStop = false
+                synchronized(pendingLock) {
+                    if (sessionRunningSinceElapsedMs == 0L) {
+                        shouldStop = true
+                    } else if (nowElapsed - sessionLastTapElapsedMs >= SESSION_IDLE_TIMEOUT_MS) {
+                        val finalDuration = pauseSessionTimerLocked(nowElapsed, capToLastTap = true)
+                        if (_sessionCount.value > 0 && _sessionDhikrId.value > 0L) {
+                            timedOutToPersist = Triple(
+                                _sessionDhikrId.value,
+                                _sessionCount.value,
+                                _sessionStartedAt.value to finalDuration
+                            )
+                        }
+                        shouldStop = true
+                    } else {
+                        _sessionDurationMs.value = computeCurrentSessionDurationLocked(nowElapsed)
+                    }
+                }
+                if (timedOutToPersist != null) {
+                    val (dhikrId, count, startAndDuration) = timedOutToPersist!!
+                    repository.appIoScope.launch {
+                        repository.setActiveSession(
+                            dhikrId = dhikrId,
+                            count = count,
+                            startedAt = startAndDuration.first,
+                            durationMs = startAndDuration.second
+                        )
+                    }
+                }
+                if (shouldStop) break
+            }
+        }
     }
 
     fun onAppForeground() {
@@ -262,6 +381,7 @@ class MainViewModel(
         val totalUnflushedForActive: Int
         val totalPendingAcrossAll: Int
         synchronized(pendingLock) {
+            val nowElapsed = SystemClock.elapsedRealtime()
             val updated = _pendingByDhikr.value.toMutableMap()
             val nextForActive = (updated[currentActive.id] ?: 0) + 1
             updated[currentActive.id] = nextForActive
@@ -276,13 +396,26 @@ class MainViewModel(
                 _sessionDhikrId.value = currentActive.id
                 _sessionCount.value = 1
                 _sessionStartedAt.value = System.currentTimeMillis()
+                sessionAccumulatedMs = 0L
+                sessionRunningSinceElapsedMs = nowElapsed
+                sessionLastTapElapsedMs = nowElapsed
+                _sessionDurationMs.value = 0L
+                _isSessionTimerRunning.value = true
             } else {
                 if (_sessionStartedAt.value == 0L) {
                     _sessionStartedAt.value = System.currentTimeMillis()
                 }
                 _sessionCount.value = _sessionCount.value + 1
+                sessionLastTapElapsedMs = nowElapsed
+                if (sessionRunningSinceElapsedMs == 0L) {
+                    sessionRunningSinceElapsedMs = nowElapsed
+                    _isSessionTimerRunning.value = true
+                }
+                _sessionDurationMs.value = computeCurrentSessionDurationLocked(nowElapsed)
             }
         }
+
+        ensureSessionTimerRunning()
 
         val newCount = currentActive.currentCount + totalUnflushedForActive
         val targetReached = currentActive.targetCount > 0 && newCount % currentActive.targetCount == 0
@@ -312,14 +445,19 @@ class MainViewModel(
             val capturedSessionCount: Int
             val capturedStart: Long
             val capturedDhikrId: Long
+            val capturedDurationMs: Long
             synchronized(pendingLock) {
+                capturedDurationMs = pauseSessionTimerLocked(SystemClock.elapsedRealtime(), capToLastTap = true)
                 capturedSessionCount = _sessionCount.value
                 capturedStart = _sessionStartedAt.value
                 capturedDhikrId = _sessionDhikrId.value
                 _sessionCount.value = 0
                 _sessionStartedAt.value = 0L
                 _sessionDhikrId.value = freshActive.id
+                resetSessionTimerLocked()
             }
+            sessionTimerJob?.cancel()
+            sessionTimerJob = null
             val countToSave = when {
                 capturedSessionCount > 0 && (capturedDhikrId == 0L || capturedDhikrId == freshActive.id) ->
                     capturedSessionCount
@@ -331,10 +469,11 @@ class MainViewModel(
                     dhikrId = freshActive.id,
                     dhikrText = freshActive.text,
                     count = countToSave,
-                    startedAt = capturedStart
+                    startedAt = capturedStart,
+                    durationMs = capturedDurationMs
                 )
             }
-            repository.setActiveSession(freshActive.id, 0, 0L)
+            repository.setActiveSession(freshActive.id, 0, 0L, 0L)
             repository.resetDhikrCurrentCount(freshActive.id)
         }
     }
@@ -356,39 +495,48 @@ class MainViewModel(
         val capturedSessionCount: Int
         val capturedStart: Long
         val capturedDhikrId: Long
+        val capturedDurationMs: Long
         synchronized(pendingLock) {
+            capturedDurationMs = pauseSessionTimerLocked(SystemClock.elapsedRealtime(), capToLastTap = true)
             capturedSessionCount = _sessionCount.value
             capturedStart = _sessionStartedAt.value
             capturedDhikrId = _sessionDhikrId.value
         }
+        sessionTimerJob?.cancel()
+        sessionTimerJob = null
 
         if (previous != null) {
             val freshPrevious = repository.getAdhkarSync().firstOrNull { it.id == previous.id } ?: previous
-            val hasActiveSessionForPrevious = capturedSessionCount > 0 &&
-                (capturedDhikrId == 0L || capturedDhikrId == freshPrevious.id)
-            if (hasActiveSessionForPrevious) {
+            val countToSave = when {
+                capturedSessionCount > 0 && (capturedDhikrId == 0L || capturedDhikrId == freshPrevious.id) ->
+                    capturedSessionCount
+                freshPrevious.currentCount > 0 -> freshPrevious.currentCount
+                else -> 0
+            }
+            if (countToSave > 0) {
                 repository.saveSessionIfNonZero(
                     dhikrId = freshPrevious.id,
                     dhikrText = freshPrevious.text,
-                    count = capturedSessionCount,
-                    startedAt = capturedStart
+                    count = countToSave,
+                    startedAt = capturedStart,
+                    durationMs = capturedDurationMs
                 )
-                // تصفير currentCount للذكر السابق بعد حفظ جلسته لضمان اتساق العداد مع سجل الجلسات
+            }
+            if (freshPrevious.currentCount > 0) {
                 repository.resetDhikrCurrentCount(freshPrevious.id)
             }
         }
 
-        // عدم تصفير الذكر الجديد بصمت إذا كان له currentCount سابق محفوظ دون جلسة
-        val freshTarget = repository.getAdhkarSync().firstOrNull { it.id == dhikr.id } ?: dhikr
-        val restoredCount = freshTarget.currentCount.coerceAtLeast(0)
-        val restoredStart = if (restoredCount > 0) System.currentTimeMillis() else 0L
+        // عند التبديل إلى ذكر جديد يبدأ العداد والجلسة والتايمر من الصفر مع الحفاظ على إجمالي التسبيحات وسجل الجلسات
+        repository.resetDhikrCurrentCount(dhikr.id)
         synchronized(pendingLock) {
-            _sessionDhikrId.value = freshTarget.id
-            _sessionCount.value = restoredCount
-            _sessionStartedAt.value = restoredStart
+            _sessionDhikrId.value = dhikr.id
+            _sessionCount.value = 0
+            _sessionStartedAt.value = 0L
+            resetSessionTimerLocked()
         }
-        repository.setActiveSession(freshTarget.id, restoredCount, restoredStart)
-        repository.setActiveDhikrId(freshTarget.id)
+        repository.setActiveSession(dhikr.id, 0, 0L, 0L)
+        repository.setActiveDhikrId(dhikr.id)
     }
 
     fun flushPendingOnlyAsync() {
@@ -428,11 +576,13 @@ class MainViewModel(
             val sessionDhikrSnapshot: Long
             val sessionCountSnapshot: Int
             val sessionStartSnapshot: Long
+            val sessionDurationSnapshot: Long
             synchronized(pendingLock) {
                 batch = _pendingByDhikr.value.filterValues { it > 0 }
                 sessionDhikrSnapshot = _sessionDhikrId.value
                 sessionCountSnapshot = _sessionCount.value
                 sessionStartSnapshot = _sessionStartedAt.value
+                sessionDurationSnapshot = computeCurrentSessionDurationLocked(SystemClock.elapsedRealtime())
 
                 if (batch.isNotEmpty()) {
                     _pendingByDhikr.value = emptyMap()
@@ -466,7 +616,8 @@ class MainViewModel(
                 repository.setActiveSession(
                     dhikrId = sessionDhikrSnapshot,
                     count = sessionCountSnapshot,
-                    startedAt = sessionStartSnapshot
+                    startedAt = sessionStartSnapshot,
+                    durationMs = sessionDurationSnapshot
                 )
                 withTimeoutOrNull(450L) {
                     adhkar.first { list ->
@@ -492,6 +643,7 @@ class MainViewModel(
     }
 
     override fun onCleared() {
+        pauseSessionTimer(persist = true)
         flushPendingWritesAsync()
         synchronized(toneLock) {
             runCatching { clickToneGenerator?.release() }
@@ -516,39 +668,48 @@ class MainViewModel(
             val capturedSessionCount: Int
             val capturedStart: Long
             val capturedDhikrId: Long
+            val capturedDurationMs: Long
             synchronized(pendingLock) {
+                capturedDurationMs = pauseSessionTimerLocked(SystemClock.elapsedRealtime(), capToLastTap = true)
                 capturedSessionCount = _sessionCount.value
                 capturedStart = _sessionStartedAt.value
                 capturedDhikrId = _sessionDhikrId.value
             }
+            sessionTimerJob?.cancel()
+            sessionTimerJob = null
 
             if (previous != null) {
                 val freshPrevious = repository.getAdhkarSync().firstOrNull { it.id == previous.id } ?: previous
-                val hasActiveSessionForPrevious = capturedSessionCount > 0 &&
-                    (capturedDhikrId == 0L || capturedDhikrId == freshPrevious.id)
-                if (hasActiveSessionForPrevious) {
+                val countToSave = when {
+                    capturedSessionCount > 0 && (capturedDhikrId == 0L || capturedDhikrId == freshPrevious.id) ->
+                        capturedSessionCount
+                    freshPrevious.currentCount > 0 -> freshPrevious.currentCount
+                    else -> 0
+                }
+                if (countToSave > 0) {
                     repository.saveSessionIfNonZero(
                         dhikrId = freshPrevious.id,
                         dhikrText = freshPrevious.text,
-                        count = capturedSessionCount,
-                        startedAt = capturedStart
+                        count = countToSave,
+                        startedAt = capturedStart,
+                        durationMs = capturedDurationMs
                     )
+                }
+                if (freshPrevious.currentCount > 0) {
                     repository.resetDhikrCurrentCount(freshPrevious.id)
                 }
             }
 
-            // تحديث الهدف للذكر الجديد مع الحفاظ على أي currentCount محفوظ دون تصفير صامت
-            repository.updateDhikrTarget(dhikr.id, safeTarget)
-            val freshTarget = repository.getAdhkarSync().firstOrNull { it.id == dhikr.id } ?: dhikr
-            val restoredCount = freshTarget.currentCount.coerceAtLeast(0)
-            val restoredStart = if (restoredCount > 0) System.currentTimeMillis() else 0L
+            // تحديث الهدف للذكر الجديد وتصفير عدّاده وتايمر الجلسة ليبدأ من الصفر مع الحفاظ على الإجمالي
+            repository.updateDhikrTargetAndResetCurrent(dhikr.id, safeTarget)
             synchronized(pendingLock) {
-                _sessionDhikrId.value = freshTarget.id
-                _sessionCount.value = restoredCount
-                _sessionStartedAt.value = restoredStart
+                _sessionDhikrId.value = dhikr.id
+                _sessionCount.value = 0
+                _sessionStartedAt.value = 0L
+                resetSessionTimerLocked()
             }
-            repository.setActiveSession(freshTarget.id, restoredCount, restoredStart)
-            repository.setActiveDhikrId(freshTarget.id)
+            repository.setActiveSession(dhikr.id, 0, 0L, 0L)
+            repository.setActiveDhikrId(dhikr.id)
         }
     }
 
@@ -723,6 +884,11 @@ class MainViewModel(
     fun exitStealthBlackMode() = updateUiSettings {
         it.copy(tasbeehStealthBlackMode = false, tasbeehFullscreen = false)
     }
+    fun exitStealthBlackModeIfActive() {
+        if (settings.value.tasbeehStealthBlackMode) {
+            exitStealthBlackMode()
+        }
+    }
     fun setSoundClickEnabled(enabled: Boolean) = updateUiSettings { it.copy(soundClickEnabled = enabled) }
     fun setVolumeKeyCounting(enabled: Boolean) = updateUiSettings { it.copy(volumeKeyCountingEnabled = enabled) }
     fun setEdgeGuardEnabled(enabled: Boolean) = updateUiSettings { it.copy(edgeGuardEnabled = enabled) }
@@ -882,6 +1048,8 @@ class MainViewModel(
         debouncedFlushJob?.cancel()
         val result = repository.importBackupJson(rawJson)
         if (result.isSuccess) {
+            sessionTimerJob?.cancel()
+            sessionTimerJob = null
             synchronized(pendingLock) {
                 _pendingByDhikr.value = emptyMap()
                 _inFlightByDhikr.value = emptyMap()
@@ -889,6 +1057,7 @@ class MainViewModel(
                 _sessionDhikrId.value = 0L
                 _sessionCount.value = 0
                 _sessionStartedAt.value = 0L
+                resetSessionTimerLocked()
             }
             val updated = repository.getSettingsSync()
             ReminderScheduler.rescheduleAll(app, updated)
@@ -905,6 +1074,8 @@ class MainViewModel(
         debouncedFlushJob?.cancel()
         val result = repository.restoreFromAutoBackup(usePrevious = usePrevious)
         if (result.isSuccess) {
+            sessionTimerJob?.cancel()
+            sessionTimerJob = null
             synchronized(pendingLock) {
                 _pendingByDhikr.value = emptyMap()
                 _inFlightByDhikr.value = emptyMap()
@@ -912,6 +1083,7 @@ class MainViewModel(
                 _sessionDhikrId.value = 0L
                 _sessionCount.value = 0
                 _sessionStartedAt.value = 0L
+                resetSessionTimerLocked()
             }
             val updated = repository.getSettingsSync()
             ReminderScheduler.rescheduleAll(app, updated)
@@ -937,6 +1109,9 @@ class MainViewModel(
     }
 
     companion object {
+        private const val SESSION_IDLE_TIMEOUT_MS = 8_000L
+        private const val SESSION_TIMER_TICK_MS = 500L
+
         fun factory(
             app: TasbeehApplication,
             repository: TasbeehRepository
@@ -944,6 +1119,18 @@ class MainViewModel(
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 return MainViewModel(app, repository) as T
+            }
+        }
+
+        fun formatSessionDuration(durationMs: Long): String {
+            val totalSeconds = (durationMs / 1000L).coerceAtLeast(0L)
+            val hours = totalSeconds / 3600L
+            val minutes = (totalSeconds % 3600L) / 60L
+            val seconds = totalSeconds % 60L
+            return if (hours > 0L) {
+                String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+            } else {
+                String.format(Locale.US, "%02d:%02d", minutes, seconds)
             }
         }
 

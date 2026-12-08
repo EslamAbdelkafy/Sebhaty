@@ -73,7 +73,8 @@ class TasbeehRepository(
         dhikrText: String,
         count: Int,
         startedAt: Long,
-        endedAt: Long = System.currentTimeMillis()
+        endedAt: Long = System.currentTimeMillis(),
+        durationMs: Long = 0L
     ) {
         if (count <= 0) return
         val dateStr = Instant.ofEpochMilli(endedAt)
@@ -89,7 +90,8 @@ class TasbeehRepository(
                     count = count,
                     dateStr = dateStr,
                     startedAt = if (startedAt > 0L) startedAt else endedAt,
-                    endedAt = endedAt
+                    endedAt = endedAt,
+                    durationMs = durationMs.coerceAtLeast(0L)
                 )
             )
             val existing = dailyStatDao.getByDate(dateStr)
@@ -159,8 +161,13 @@ class TasbeehRepository(
         scheduleAutoBackup(immediate = false)
     }
 
-    suspend fun setActiveSession(dhikrId: Long, count: Int, startedAt: Long) {
-        settingsStore.setActiveSession(dhikrId, count, startedAt)
+    suspend fun setActiveSession(
+        dhikrId: Long,
+        count: Int,
+        startedAt: Long,
+        durationMs: Long = 0L
+    ) {
+        settingsStore.setActiveSession(dhikrId, count, startedAt, durationMs)
     }
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
@@ -244,12 +251,13 @@ class TasbeehRepository(
         val sb = StringBuilder()
         // UTF-8 BOM for clean Arabic rendering in Excel
         sb.append('\uFEFF')
-        sb.appendLine("ID,Dhikr,Count,Date,StartedAt,EndedAt")
+        sb.appendLine("ID,Dhikr,Count,Date,StartedAt,EndedAt,DurationSeconds")
         sessions.forEach { s ->
             val escapedText = sanitizeCsvCell(s.dhikrText)
             val startFormatted = formatter.format(Instant.ofEpochMilli(s.startedAt))
             val endFormatted = formatter.format(Instant.ofEpochMilli(s.endedAt))
-            sb.appendLine("${s.id},$escapedText,${s.count},${s.dateStr},$startFormatted,$endFormatted")
+            val durationSec = (s.durationMs / 1000L).coerceAtLeast(0L)
+            sb.appendLine("${s.id},$escapedText,${s.count},${s.dateStr},$startFormatted,$endFormatted,$durationSec")
         }
         return sb.toString()
     }
@@ -302,6 +310,7 @@ class TasbeehRepository(
                         put("dateStr", s.dateStr)
                         put("startedAt", s.startedAt)
                         put("endedAt", s.endedAt)
+                        put("durationMs", s.durationMs)
                     })
                 }
             })
@@ -410,7 +419,8 @@ class TasbeehRepository(
                         count = obj.optInt("count", 0).coerceAtLeast(0),
                         dateStr = dateStr,
                         startedAt = obj.optLong("startedAt", System.currentTimeMillis()),
-                        endedAt = obj.optLong("endedAt", System.currentTimeMillis())
+                        endedAt = obj.optLong("endedAt", System.currentTimeMillis()),
+                        durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L)
                     )
                 )
             }
@@ -510,7 +520,8 @@ class TasbeehRepository(
                     },
                     activeSessionDhikrId = 0L,
                     activeSessionCount = 0,
-                    activeSessionStartedAt = 0L
+                    activeSessionStartedAt = 0L,
+                    activeSessionDurationMs = 0L
                 )
             }
         }

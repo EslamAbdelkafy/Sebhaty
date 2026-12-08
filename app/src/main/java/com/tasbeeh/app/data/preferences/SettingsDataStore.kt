@@ -95,7 +95,8 @@ data class AppSettings(
 
     val activeSessionDhikrId: Long = 0L,
     val activeSessionCount: Int = 0,
-    val activeSessionStartedAt: Long = 0L
+    val activeSessionStartedAt: Long = 0L,
+    val activeSessionDurationMs: Long = 0L
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -156,6 +157,7 @@ class SettingsDataStore(private val context: Context) {
         val ACTIVE_SESSION_DHIKR_ID = longPreferencesKey("active_session_dhikr_id")
         val ACTIVE_SESSION_COUNT = intPreferencesKey("active_session_count")
         val ACTIVE_SESSION_STARTED_AT = longPreferencesKey("active_session_started_at")
+        val ACTIVE_SESSION_DURATION_MS = longPreferencesKey("active_session_duration_ms")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map(::mapPreferences)
@@ -218,7 +220,8 @@ class SettingsDataStore(private val context: Context) {
 
         activeSessionDhikrId = prefs[Keys.ACTIVE_SESSION_DHIKR_ID] ?: 0L,
         activeSessionCount = prefs[Keys.ACTIVE_SESSION_COUNT] ?: 0,
-        activeSessionStartedAt = prefs[Keys.ACTIVE_SESSION_STARTED_AT] ?: 0L
+        activeSessionStartedAt = prefs[Keys.ACTIVE_SESSION_STARTED_AT] ?: 0L,
+        activeSessionDurationMs = prefs[Keys.ACTIVE_SESSION_DURATION_MS] ?: 0L
     )
 
     suspend fun getSettingsSync(): AppSettings = settingsFlow.first()
@@ -282,6 +285,11 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.ACTIVE_SESSION_DHIKR_ID] = updated.activeSessionDhikrId
             prefs[Keys.ACTIVE_SESSION_COUNT] = updated.activeSessionCount.coerceAtLeast(0)
             prefs[Keys.ACTIVE_SESSION_STARTED_AT] = if (updated.activeSessionCount > 0) updated.activeSessionStartedAt else 0L
+            prefs[Keys.ACTIVE_SESSION_DURATION_MS] = if (updated.activeSessionCount > 0) {
+                updated.activeSessionDurationMs.coerceAtLeast(0L)
+            } else {
+                0L
+            }
         }
     }
 
@@ -333,12 +341,18 @@ class SettingsDataStore(private val context: Context) {
         context.dataStore.edit { it[Keys.LAST_AUTO_BACKUP_AT] = timestampMillis }
     }
 
-    suspend fun setActiveSession(dhikrId: Long, count: Int, startedAt: Long) {
+    suspend fun setActiveSession(
+        dhikrId: Long,
+        count: Int,
+        startedAt: Long,
+        durationMs: Long = 0L
+    ) {
         val safeCount = count.coerceAtLeast(0)
         context.dataStore.edit {
             it[Keys.ACTIVE_SESSION_DHIKR_ID] = if (safeCount > 0) dhikrId else 0L
             it[Keys.ACTIVE_SESSION_COUNT] = safeCount
             it[Keys.ACTIVE_SESSION_STARTED_AT] = if (safeCount > 0) startedAt else 0L
+            it[Keys.ACTIVE_SESSION_DURATION_MS] = if (safeCount > 0) durationMs.coerceAtLeast(0L) else 0L
         }
     }
 

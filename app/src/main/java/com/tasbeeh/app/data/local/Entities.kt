@@ -25,7 +25,8 @@ data class SessionEntity(
     val count: Int,
     val dateStr: String,
     val startedAt: Long,
-    val endedAt: Long
+    val endedAt: Long,
+    val durationMs: Long = 0L
 )
 
 @Entity(tableName = "daily_stats")
